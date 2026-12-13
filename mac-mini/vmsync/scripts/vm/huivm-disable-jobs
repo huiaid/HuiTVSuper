@@ -1,0 +1,18 @@
+#!/bin/bash
+# /usr/local/sbin/huivm-disable-jobs - disable (never delete) every scheduled job on HuiVM-Mac.
+# Backups in /var/lib/huivm-sync/jobs-backup/; list in /root/disabled-jobs.txt; undo: huivm-reenable-jobs
+set -uo pipefail
+BK=/var/lib/huivm-sync/jobs-backup; mkdir -p "$BK"; OUT=/root/disabled-jobs.txt
+: >"$OUT.new"
+comment(){ f=$1; [[ -f $f ]] || return; b="$BK/$(echo "${f#/}" | tr / _).orig"; [[ -e $b ]] || cp -a "$f" "$b"
+  sed -i -E 's/^([^#[:space:]].*)$/#HUIVM-DISABLED# \1/' "$f"; echo "cron-file $f" >>"$OUT.new"; }
+for u in /var/spool/cron/crontabs/*; do [[ -f $u ]] && comment "$u"; done
+comment /etc/crontab
+for f in /etc/cron.d/*; do [[ -f $f && $(basename $f) != .placeholder ]] && comment "$f"; done
+for d in hourly daily weekly monthly; do for f in /etc/cron.$d/*; do
+  [[ -f $f && -x $f && $(basename $f) != .placeholder ]] || continue
+  [[ -e "$BK/cron.${d}_$(basename $f).orig" ]] || cp -a "$f" "$BK/cron.${d}_$(basename $f).orig"; chmod a-x "$f"; echo "cron-$d $f (chmod -x)" >>"$OUT.new"; done; done
+for t in $(cat /var/lib/huivm-sync/huivm-timers.txt); do
+  systemctl list-unit-files "$t" --no-legend | grep -q . || continue
+  systemctl stop "$t" 2>/dev/null; systemctl mask "$t" >/dev/null 2>&1 && echo "timer $t (masked)" >>"$OUT.new"; done
+cat "$OUT" 2>/dev/null >>"$OUT.new"; sort -u "$OUT.new" >"$OUT.tmp"; mv "$OUT.tmp" "$OUT"; rm -f "$OUT.new"; echo "disabled: $(wc -l <"$OUT") jobs"

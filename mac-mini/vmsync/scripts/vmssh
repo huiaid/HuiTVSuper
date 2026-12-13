@@ -1,0 +1,2 @@
+#!/bin/bash
+exec ssh -i "$HOME/.ssh/huivm_sync_ed25519" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 -l vmsync 192.168.1.85 "$@"

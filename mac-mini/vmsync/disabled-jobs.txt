@@ -1,0 +1,33 @@
+cron-daily /etc/cron.daily/0anacron (chmod -x)
+cron-daily /etc/cron.daily/apport (chmod -x)
+cron-daily /etc/cron.daily/apt-compat (chmod -x)
+cron-daily /etc/cron.daily/dpkg (chmod -x)
+cron-daily /etc/cron.daily/logrotate (chmod -x)
+cron-daily /etc/cron.daily/man-db (chmod -x)
+cron-daily /etc/cron.daily/sysstat (chmod -x)
+cron-file /etc/cron.d/anacron
+cron-file /etc/cron.d/e2scrub_all
+cron-file /etc/cron.d/sysstat
+cron-file /etc/crontab
+cron-file /var/spool/cron/crontabs/angus
+cron-monthly /etc/cron.monthly/0anacron (chmod -x)
+cron-weekly /etc/cron.weekly/0anacron (chmod -x)
+cron-weekly /etc/cron.weekly/man-db (chmod -x)
+timer anacron.timer (masked)
+timer apport-autoreport.timer (masked)
+timer apt-daily-upgrade.timer (masked)
+timer apt-daily.timer (masked)
+timer dpkg-db-backup.timer (masked)
+timer e2scrub_all.timer (masked)
+timer fstrim.timer (masked)
+timer fwupd-refresh.timer (masked)
+timer logrotate.timer (masked)
+timer man-db.timer (masked)
+timer motd-news.timer (masked)
+timer snapd.snap-repair.timer (masked)
+timer sysstat-collect.timer (masked)
+timer sysstat-summary.timer (masked)
+timer systemd-tmpfiles-clean.timer (masked)
+timer ua-timer.timer (masked)
+timer update-notifier-download.timer (masked)
+timer update-notifier-motd.timer (masked)

@@ -1,0 +1,15 @@
+# Never pushed into HuiVM-Mac (relative to each pushed root). Mount content is never in the tree.
+/shadow*
+/gshadow*
+/sudoers*
+/passwd*
+/group*
+/subuid*
+/subgid*
+/ssh/ssh_host_*
+/netplan/
+/hostname
+/hosts
+/machine-id
+/angus/.ssh/authorized_keys
+# fstab IS staged (postsync only extracts its network lines into a managed block; live fstab never overwritten)

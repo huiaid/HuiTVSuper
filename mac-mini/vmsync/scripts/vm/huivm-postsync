@@ -1,0 +1,44 @@
+#!/bin/bash
+# /usr/local/sbin/huivm-postsync (root:root 0755) - apply staged HuiVM content to HuiVM-Mac live system.
+# Run after every push (vmsync.sh) and by the first build. Idempotent.
+set -uo pipefail
+S=/var/lib/huivm-sync/stage; L=/var/log/huivm-sync.log; exec >>"$L" 2>&1; echo "== postsync $(date)"
+R="rsync -aHAX --numeric-ids"
+# 1. content trees (stage -> live)
+$R --delete --exclude='/angus/.ssh/authorized_keys' --exclude='/vmsync/' --exclude='/angus/.local/share/pipx/' --exclude='/angus/Grok/my_selenium_project/venv/' --exclude='/angus/Scripts/venv/' --exclude='/angus/Scripts/SLM/myenv/' --exclude='/angus/Scripts/MVCleanUp/myenv/' --exclude='*.requirements-huivm.txt' --exclude='/angus/.cache/' --exclude='/angus/.local/share/pipx/' --exclude='/angus/Grok/my_selenium_project/venv/' --exclude='/angus/Scripts/venv/' --exclude='/angus/Scripts/SLM/myenv/' --exclude='/angus/Scripts/MVCleanUp/myenv/' --exclude='*.requirements-huivm.txt' "$S/home/" /home/
+$R --exclude='/.ssh/' --exclude='/.local/share/pipx/' "$S/root/" /root/
+# /usr/local: python dist-packages + pup are arch-specific -> rebuilt by provision, never overwritten
+$R --exclude='/lib/python3*/dist-packages/' --exclude='/bin/pup' --exclude='/sbin/huivm-*' "$S/usr_local/" /usr/local/
+$R "$S/opt/" /opt/;  $R "$S/srv/" /srv/
+# 2. /etc allowlist only (full HuiVM /etc kept for reference in $S/etc)
+for f in timezone localtime environment profile.d bash.bashrc vim gitconfig idmapd.conf nfs.conf nfs.conf.d \
+         default/locale locale.gen ufw openvpn rtorrent.rc security/limits.d; do
+  [[ -e "$S/etc/$f" ]] && $R "$S/etc/$f" "/etc/$(dirname $f)/"
+done
+# 3. network mounts: keep HuiVM's fstab network lines ACTIVE in a managed block
+NET=$(awk '$1!~/^#/ && $3~/^(nfs|nfs4|cifs|smb3|fuse\.sshfs|sshfs)$/' "$S/etc/fstab")
+sed -i '/^# BEGIN huivm-netmounts/,/^# END huivm-netmounts/d' /etc/fstab
+{ echo "# BEGIN huivm-netmounts (managed by huivm-postsync from HuiVM fstab)"; echo "$NET"; echo "# END huivm-netmounts"; } >>/etc/fstab
+echo "$NET" | awk 'NF{print $2}' | while read -r mp; do mkdir -p "$mp"; done
+# creds files referenced by mount options (credentials=/... ) -> same path, root:root 600 (never printed)
+echo "$NET" | grep -o 'credentials=[^,[:space:]]*' | cut -d= -f2 | while read -r c; do
+  [[ -f "$S$c" ]] || { echo "creds $c not in staged /etc"; continue; }
+  install -o root -g root -m 600 "$S$c" "$c" 2>/dev/null; done
+systemctl daemon-reload
+# 4. crontabs from HuiVM spool, then re-disable
+if [[ -d "$S/var_spool_cron/crontabs" ]]; then
+  mkdir -p /var/lib/huivm-sync/jobs-backup/huivm-crontabs-orig
+  if [[ ! -e /var/lib/huivm-sync/KEEP-JOBS ]]; then
+    cp -a "$S/var_spool_cron/crontabs/." /var/lib/huivm-sync/jobs-backup/huivm-crontabs-orig/
+    # comment out in stage BEFORE install so a HuiVM job is never live on the copy
+    sed -i -E 's/^([^#[:space:]].*)$/#HUIVM-DISABLED# \1/' "$S"/var_spool_cron/crontabs/*
+  fi
+  $R "$S/var_spool_cron/crontabs/" /var/spool/cron/crontabs/
+fi
+[[ -e /var/lib/huivm-sync/KEEP-JOBS ]] || /usr/local/sbin/huivm-disable-jobs
+# 5. IT key re-apply (authorized_keys is never synced)
+install -d -o angus -g angus -m 700 /home/angus/.ssh
+grep -qF 'macmini-it@huivm-mac' /home/angus/.ssh/authorized_keys 2>/dev/null || \
+  cat /var/lib/huivm-sync/it-key.line >>/home/angus/.ssh/authorized_keys
+chown angus:angus /home/angus/.ssh/authorized_keys; chmod 600 /home/angus/.ssh/authorized_keys
+echo "postsync OK $(date)"

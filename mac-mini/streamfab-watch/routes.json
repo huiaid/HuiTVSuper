@@ -1,0 +1,13 @@
+{
+ "default": "IT Lead",
+ "routes": {
+  "IT Lead": {
+   "url": "<REDACTED - see credential-locations.md>",
+   "secret_file": ".webhook-secret"
+  },
+  "IT Worker": {
+   "url": "<REDACTED - see credential-locations.md>",
+   "secret_file": ".webhook-secret-it-worker"
+  }
+ }
+}

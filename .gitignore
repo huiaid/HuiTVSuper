@@ -1,0 +1,48 @@
+# logs and runtime state
+*.log
+*.jsonl
+runner.log
+status.json
+state.json
+sent-markers.json
+*_log*
+*log*.txt
+_rename-log.txt
+shots/
+
+# secrets and credentials
+.webhook-secret*
+*secret*
+.env
+.env.*
+*.pem
+*.key
+tokens.json
+client_secret*.json
+*credential*
+!swift/Save-MyTVSuper-Cred.ps1
+
+# backups
+*.bak
+*.bak-*
+*.bak*
+
+# test and scratch
+rename-test*/
+dry/
+tmp*/
+*-tmp-*/
+
+# caches and OS files
+__pycache__/
+*.pyc
+.DS_Store
+Thumbs.db
+
+# media
+*.png
+*.jpg
+*.jpeg
+*.mp4
+*.mkv
+*.srt

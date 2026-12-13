@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>com.angus.whatsapp-health</string>
+<key>ProgramArguments</key><array><string>/usr/bin/python3</string><string>/Users/process/Projects/whatsapp-health/check.py</string></array>
+<key>StartInterval</key><integer>900</integer>
+<key>RunAtLoad</key><true/>
+<key>StandardErrorPath</key><string>/Users/process/Projects/whatsapp-health/launchd.err</string>
+</dict></plist>

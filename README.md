@@ -1,0 +1,162 @@
+# hui-home-scripts
+
+Backup of Angus Hui's home automation scripts, staged 12 Dec 2026 (PT), so they are not lost if a laptop fails.
+
+It holds:
+
+- the myTV SUPER / StreamFab batch download scripts on the **Angus-SWIFT** laptop,
+- the **Gemma StreamFab watcher** on the **Mac mini**,
+- other IT scripts on the Mac mini (Yahoo mail pull, local Gemma jobs, remote-access checks, captcha helpers, WhatsApp watcher/health, HuiVM weekly sync, Tesla OAuth callback),
+- the Windows scheduled-task definitions used by the batch, exported as XML.
+
+**Secrets are NOT in this repository.** See [Secrets](#secrets) below.
+
+## Machines
+
+| Machine | Role | Paths |
+|---|---|---|
+| Angus-SWIFT laptop (Windows, PowerShell 7) | Runs StreamFab and the download batch | `C:\Users\Angus Hui\Scripts\`, FlyVPN helper in `C:\ProgramData\HKTV\` |
+| Mac mini (Anguss-Mac-mini.local, user `process`) | Gemma watcher for the batch; daily mail/Messages pulls and other IT jobs | `/Users/process/Projects/...`, `/Users/process/VMSync/...`, `/Users/process/Library/LaunchAgents/` |
+| HuiNAS | Stores the downloads | `\\HuiNAS\Movies\HKTV\DRM MPD\`, `\\HuiNAS\TVSeries\`, status mirror `\\HuiNAS\Backup\TMP\` |
+| AngusUltimatePC | Not part of this repository (only Chrome Remote Desktop on/off is allowed there) | — |
+
+## Layout
+
+```
+swift/                      Scripts folder of the Angus-SWIFT laptop (C:\Users\Angus Hui\Scripts)
+swift/HKTV-Batch/           example -ListFile inputs (batch lists)
+swift/ProgramData-HKTV/     FlyVPN helper and its one-time admin setup (C:\ProgramData\HKTV)
+windows-tasks/              scheduled tasks on Angus-SWIFT, exported as XML (UTF-16, as schtasks writes them)
+mac-mini/streamfab-watch/   Gemma StreamFab watcher (/Users/process/Projects/streamfab-watch)
+mac-mini/launchd/           launchd plists (~/Library/LaunchAgents)
+mac-mini/yahoo-mail/        Yahoo IMAP pull and Messages pull
+mac-mini/local-ai/          local Gemma/Ollama jobs: mail triage, receipt scan, remote-access checks, WhatsApp shadow
+mac-mini/captcha-common/    captcha messenger helpers (192.168.1.76:5000)
+mac-mini/captcha-messenger/ captcha messenger service scripts
+mac-mini/mini-health/       Mac mini health logger
+mac-mini/whatsapp-watcher/  read-only WhatsApp watcher
+mac-mini/whatsapp-health/   WhatsApp relay health check
+mac-mini/vmsync/            weekly HuiVM -> HuiVM-Mac sync (/Users/process/VMSync)
+mac-mini/tesla/             Tesla Fleet API OAuth callback helper
+```
+
+## Swift: myTV SUPER / StreamFab batch
+
+| File | What it does |
+|---|---|
+| `HKTV-Batch.ps1` | Main runner. The scheduled task "HKTV batch runner" calls it with no arguments every 2 minutes (one "tick"). Controls the whole batch from start to wrap-up. |
+| `HKTV-Next.ps1` | Starts one episode in StreamFab: opens the show page, finds the episode, sets the download options, checks them, clicks Download Now. Called by the runner. |
+| `HKTV-Move.ps1` | Scheduled task "HKTV move to NAS" (every 10 min). Moves finished files from StreamFab's output folder to `\\HuiNAS\Movies\HKTV\DRM MPD\<show title>\`. |
+| `HKTV-Login.ps1` | myTV SUPER sign-in helper in StreamFab's browser. `-DetectOnly` (read-only), `-LoginTest`, `-Relogin` (only if signed out). Reads the login from Windows Credential Manager `HKTV-myTVSUPER`. |
+| `HKTV-Popups.ps1` | Closes stray pop-up windows by close / X / Later / Skip only. Never accepts, installs, updates or signs in. |
+| `HKTV-Overlay.ps1` | Closes full-page ad overlays (關閉 / Close / X). Never clicks 開啟. `-Probe` reports only. |
+| `HKTV-Updater.ps1` | If the StreamFab Updater dialog appears, clicks only "Skip this version". `-Probe` reports only. |
+| `HKTV-Watch.ps1` | Early (10 Dec) queue watcher, replaced by HKTV-Batch.ps1. Kept for history. |
+| `Save-MyTVSuper-Cred.ps1` | Asks Angus for the myTV SUPER login and saves it as Credential Manager generic credential `HKTV-myTVSUPER`. Run with `powershell -ExecutionPolicy Bypass -File`. |
+| `ProgramData-HKTV/FlyVPN-Control.ps1` | Live FlyVPN helper (v5): `-Action Connect \| Disconnect \| Status \| Diagnose`. Connect/Disconnect/Diagnose run elevated through the "HKTV VPN ..." tasks. |
+| `FlyVPN-Control.new.ps1` | Older v4 copy of the FlyVPN helper, left in the Scripts folder. Not the live one. |
+| `ProgramData-HKTV/Setup-Admin.ps1` | One-time admin setup: locks `C:\ProgramData\HKTV` and registers the three "HKTV VPN ..." tasks. |
+| `cap.ps1`, `click.ps1`, `ep.ps1`, `expand.ps1`, `gourl.ps1`, `invoke.ps1`, `restore.ps1`, `settext.ps1`, `uia.ps1` | Small UI Automation / screenshot helpers from the first StreamFab tests on 10 Dec 2026. |
+| `HKTV-Batch-README.md` | Original batch notes from 10 Dec 2026 (partly out of date; the current rules are below). |
+| `HKTV-list.txt`, `HKTV-Batch/peak-tvb94-list*.txt` | Example batch list files. |
+| `HKTV-Queue.txt`, `HKTV-State.txt` | Leftover state files of the early HKTV-Watch.ps1. |
+
+### HKTV-Batch.ps1 switches
+
+Run on SWIFT in pwsh: `& 'C:\Users\Angus Hui\Scripts\HKTV-Batch.ps1' <switch>`
+
+| Switch | Meaning |
+|---|---|
+| `-Start` | Start a batch. Add `-ShowUrl <url> -Title "<title>" -Episodes "1-11"` for one show, or `-ListFile <path>` for several shows (one per line: `<url> <episodes> [\| Title]`). Add `-Name <x>` to name the batch. |
+| `-Initiator "IT Lead"` / `"IT Worker"` | Who started the batch and gets the Gemma watcher alerts. Default IT Lead. Always set it with `-Start`. |
+| `-Status` | Show the batch state and progress. Always run this first; only one batch at a time. |
+| `-Resume` | After NEEDS_HELP, retry from the failed episode. |
+| `-Stop` | Stop the batch (disables the runner task). `-Stop -WrapUp` also quits StreamFab and unmutes to 30%. |
+| `-WrapUp` | Used with `-Stop` (see above). |
+| `-DryRun` | Fake run without StreamFab; never moves or renames files. |
+| `-RenameFolder <show folder>` | Manual rename of one show folder to 01.mp4, 02.mp4… regardless of category. Add `-DryRun` to only show the plan. Refuses the DRM MPD root. |
+| `-FileDrama <folder> [-ShowUrl <page> \| -Year yyyy]` | Manual drama filing of one folder directly under DRM MPD. |
+| `-Force`, `-SimShot`, `-SimFail`, `-SimVpnOff`, `-SimCountry` | Test/simulation switches. |
+
+## Mac mini: Gemma StreamFab watcher
+
+| File | What it does |
+|---|---|
+| `streamfab-watch/watch.py` | Runs every 4 minutes from launchd. Reads the batch status mirrored on the NAS, uses the local Gemma model to read dialog screenshots, writes alerts (problems and DONE) and posts each alert, signed, to the webhook of the bot that started the batch (routes.json). Stays loaded and goes idle after a batch. |
+| `streamfab-watch/watchctl.sh` | `on \| off \| status \| run`: loads/unloads the launchd agent. Run `watchctl.sh on` at every batch start. |
+| `streamfab-watch/routes.json` | Alert routing by initiator: `{"default": ..., "routes": {"<initiator>": {"url": ..., "secret_file": ...}}}`. The webhook URLs are redacted in this repository. |
+| `streamfab-watch/README.md` | Watcher notes, including webhook signing and routing. Webhook URL redacted. |
+| `launchd/com.huicapital.streamfab-watch.plist` | launchd agent, every 240 s, RunAtLoad. |
+
+## Mac mini: other scripts
+
+| Folder / file | What it does |
+|---|---|
+| `yahoo-mail/yahoo_new_mail.py` | Read-only Yahoo IMAP fetch (EXAMINE + BODY.PEEK). App passwords come from the login Keychain. |
+| `yahoo-mail/yahoo_send.py` | Sends one approved Yahoo email. Only after Angus approves that exact draft. |
+| `yahoo-mail/messages_pull.py`, `messages_pull.sh` | Pull Messages since a given time into a digest file. |
+| `local-ai/mail_triage.py`, `receipt_scan_gemma.py` | Local Gemma shadow jobs for mail triage and receipt/tax-document scans. |
+| `local-ai/remote_access_check.py`, `remote_access_monthly_check.py` | Read-only remote/travel access checks (IP, DynDNS, VNC, NAS, Plex, RS700). |
+| `local-ai/wa_shadow.py`, `wa_media.py` | Local WhatsApp summary and media (voice) enrichment. |
+| `captcha-common/*.sh` | Ask the captcha messenger (192.168.1.76 port 5000) and use the answer only if two asks agree. |
+| `captcha-messenger/*` | Captcha messenger service scripts. |
+| `mini-health/log.sh`, `pmset-fix.command` | Mac mini health log; pmset power settings helper. |
+| `whatsapp-watcher/watcher.py` | Read-only WhatsApp watcher; posts new items to the relay webhook (URL and key from Keychain). |
+| `whatsapp-health/check.py` | Checks the WhatsApp relay is not stale; alerts through the relay webhook. |
+| `vmsync/` | Weekly (Sunday 03:30) content copy of HuiVM onto the Mac mini, with snapshots. |
+| `tesla/oauth_callback.py` | Local OAuth callback used once to sign in to the Tesla Fleet API. Keys and tokens stay in `/Users/process/.config/tesla` and the Keychain. |
+| `launchd/*.plist` | launchd agents for the watcher, vmsync, mini-health, WhatsApp watcher and WhatsApp health. |
+
+## Windows scheduled tasks (windows-tasks/)
+
+| XML | Task | Runs |
+|---|---|---|
+| `HKTV-batch-runner.xml` | HKTV batch runner | `HKTV-Batch.ps1` every 2 min, hidden |
+| `HKTV-move-to-NAS.xml` | HKTV move to NAS | `HKTV-Move.ps1` every 10 min |
+| `HKTV-VPN-Connect.xml` | HKTV VPN Connect | `C:\ProgramData\HKTV\FlyVPN-Control.ps1 -Action Connect`, highest privileges, on demand |
+| `HKTV-VPN-Disconnect.xml` | HKTV VPN Disconnect | same script, `-Action Disconnect` |
+| `HKTV-VPN-Diagnose.xml` | HKTV VPN Diagnose | same script, `-Action Diagnose` |
+
+The task XML names Angus's Windows account by its SID. On a new laptop or a new Windows account, change the `<UserId>` when importing.
+
+## Key rules for StreamFab batches
+
+- Highest resolution offered, every audio language, every subtitle track. A show that offers no subtitles is not an error.
+- After any myTV SUPER sign-in, pick the "Yau Pung" profile.
+- Mute the laptop before downloading and check it stays muted. When all downloads are done: quit StreamFab and unmute to 30%.
+- FlyVPN on a Hong Kong Residential server, unless the public IP is already Hong Kong. Disconnect FlyVPN at the end only if the batch itself connected it.
+- One batch at a time. On the StreamFab Updater dialog click "Skip this version", never Update Now or Cancel. Close ad overlays with 關閉 / X, never 開啟.
+- Every download goes into its own show folder: `\\HuiNAS\Movies\HKTV\DRM MPD\<show title>\`.
+- At wrap-up, a **drama** (myTV SUPER `main_cat` 劇集) has its episodes renamed to `01.mp4`, `02.mp4`… (3 digits if over 99 episodes), then is filed to `\\HuiNAS\TVSeries\<prod_year>\<title>`. " <year>" is added to the folder name only when other versions exist (same title folder anywhere on TVSeries, more than one myTV SUPER programme with that title, or the check fails). If the target exists or the page/year is unclear, nothing is moved and a warning is logged.
+- Shows that are not dramas keep their original StreamFab names and stay in `DRM MPD\<show title>\`. If the category cannot be read, the rename is skipped with a warning. `-RenameFolder` is a manual override.
+- Never overwrite a file. Ambiguous episode names are skipped. Every rename is logged in `_rename-log.txt` in the show folder so it can be undone. A redone old file is kept with an `-old-...` suffix.
+- Alerts go from the Gemma watcher to the bot that started the batch (`-Initiator`). That bot tries the runbook fixes and escalates to IT Lead only if it cannot fix it.
+
+## Restore on a new laptop (Angus-SWIFT)
+
+1. Install PowerShell 7, StreamFab and FlyVPN if they are missing. StreamFab is expected at `C:\Program Files\StreamFab\StreamFab\` (`StreamFab64.exe`).
+2. Copy `swift/` to `C:\Users\Angus Hui\Scripts\` (skip `swift/ProgramData-HKTV/`). Create `C:\Users\Angus Hui\Scripts\HKTV-Batch\` for status.json and runner.log.
+3. Copy `swift/ProgramData-HKTV/` to `C:\ProgramData\HKTV\`. From an admin prompt run `powershell -NoProfile -ExecutionPolicy Bypass -File C:\ProgramData\HKTV\Setup-Admin.ps1` to lock the folder and register the three "HKTV VPN ..." tasks. (Or import `windows-tasks/HKTV-VPN-*.xml`.)
+4. Re-import the other tasks, from an admin prompt if asked:
+   `schtasks /create /tn "HKTV batch runner" /xml windows-tasks\HKTV-batch-runner.xml`
+   `schtasks /create /tn "HKTV move to NAS" /xml windows-tasks\HKTV-move-to-NAS.xml`
+   Adjust the `<UserId>` first if the Windows account is different.
+5. Recreate the myTV SUPER login: Angus runs `powershell -ExecutionPolicy Bypass -File "C:\Users\Angus Hui\Scripts\Save-MyTVSuper-Cred.ps1"` and types the login himself. Check with `HKTV-Login.ps1 -DetectOnly`.
+6. Make sure the NAS shares `\\HuiNAS\Movies\HKTV` and `\\HuiNAS\Backup\TMP` are reachable with the saved login.
+7. Test with `HKTV-Batch.ps1 -Status`, then a `-DryRun` batch.
+
+## Restore on the Mac mini
+
+1. Copy `mac-mini/streamfab-watch/` to `/Users/process/Projects/streamfab-watch/` and `mac-mini/launchd/*.plist` to `/Users/process/Library/LaunchAgents/`.
+2. Put back the real webhook URLs in `routes.json` and the built-in fallback in `watch.py` (redacted here), and recreate the signing-secret files `.webhook-secret` and `.webhook-secret-it-worker` (mode 600). Then `watchctl.sh on`.
+3. Copy the other `mac-mini/` folders back to their places under `/Users/process/Projects/` and `/Users/process/VMSync/`, and restore Keychain items (see Secrets).
+
+## Secrets
+
+No passwords, tokens, webhook signing secrets, webhook URLs, keys or credential files are stored here. They live on the machines themselves (Windows Credential Manager, macOS Keychain, mode-600 files). The list of where each one is saved is on the box (cloud computer) at:
+
+`/home/box/agent-data/household/credential-locations.md`
+
+Redacted in this repository: the webhook URLs in `mac-mini/streamfab-watch/routes.json`, `watch.py` and `README.md`, replaced with `<REDACTED - see credential-locations.md>`.
+
+Left out on purpose: logs, status/state files, screenshots, media, `.bak` backups, test and scratch folders, secret files (`.webhook-secret*`), and old bank login/statement scripts.

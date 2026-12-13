@@ -1,0 +1,26 @@
+# Applied on every pull from HuiVM (paths are relative to each pulled root)
+# --- never copy secrets / identity ---
+/shadow
+/shadow-
+/gshadow
+/gshadow-
+/sudoers
+/sudoers.d/
+/ssh/ssh_host_*
+/machine-id
+/hostname
+/hosts
+/netplan/
+# --- network/mounted drives (also blocked by -x) ---
+/mnt/
+/media/
+/k/
+/m/
+/n/
+/o/
+/p/
+/q/
+# --- caches/noise ---
+/angus/.cache/
+/angus/.local/share/Trash/
+/.bash_history-*.tmp
