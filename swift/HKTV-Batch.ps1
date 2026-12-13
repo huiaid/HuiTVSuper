@@ -4,7 +4,7 @@
 #           -Stop [-WrapUp]   -Resume   -Status
 # Rules (Angus): FlyVPN on Hong Kong first; highest resolution, every audio, every subtitle; one episode at a time;
 # mute before downloading; when ALL done quit StreamFab, unmute at 30%; FlyVPN is elevated: we use the 'HKTV VPN Connect/Disconnect' tasks. Angus 10 Dec 2026: a public IP in HK needs no VPN; disconnect at the end only if this batch started the VPN.
-param([string]$Initiator='IT Lead',[string]$FileDrama,[string]$Year,[string]$RenameFolder,[switch]$Start,[string]$ListFile,[switch]$Stop,[switch]$Resume,[switch]$Status,[switch]$WrapUp,[string]$ShowUrl,[string]$Title,[string]$Episodes,[string]$Name,[switch]$DryRun,[string]$SimShot,[int]$SimFail=0,[switch]$SimVpnOff,[string]$SimCountry='',[switch]$Force)
+param([string]$Initiator='IT Lead',[string]$FileDrama,[string]$Year,[string]$RenameFolder,[switch]$Start,[string]$ListFile,[switch]$Stop,[switch]$Resume,[switch]$Status,[switch]$WrapUp,[string]$ShowUrl,[string]$Title,[string]$Episodes,[string]$Name,[switch]$DryRun,[string]$SimShot,[int]$SimFail=0,[switch]$SimVpnOff,[string]$SimCountry='',[switch]$Force,[switch]$ClearFailedOnly)
 $ErrorActionPreference='Continue'
 $NL=[Environment]::NewLine
 $Root='C:\Users\Angus Hui\Scripts'
@@ -143,6 +143,22 @@ function StartOne($S,$e){
   if($code -eq 6){ Start-Sleep 30; $p=Paths $S; if(Get-ChildItem $p.tmp -Directory -ErrorAction SilentlyContinue | ? { $_.CreationTime -gt $t0 }){ L "ep $($e.ep) : temp folder appeared late, treating as started"; $code=0 } }
   return $code }
 
+# ---------- clear leftover failed entries (Angus 12 Dec 2026 11:13 PM PT) ----------
+# At the start of every new batch (once, after the VPN and mute steps, before the first episode is queued) the leftover entries in StreamFab's Downloading list are removed.
+# HKTV-ClearFailed.ps1 does it through the StreamFab window (OCR reads each row's status; only "Ready to Download" / Fail / Error rows are deleted; active rows are skipped;
+# the Pause and Cancel buttons are never pressed; no video file is ever deleted). A failure here is only a WARNING in runner.log; the batch carries on.
+# Manual: HKTV-Batch.ps1 -ClearFailedOnly [-DryRun]   (-DryRun = list only). Rollback: restore HKTV-Batch.ps1.bak-20261213-clearfailed (and optionally delete HKTV-ClearFailed.ps1).
+function ClearFailedEntries($S){
+  if($S.dryRun){ L "DRY: would clear leftover failed entries from StreamFab's Downloads list"; return }
+  try{
+    if(-not (Get-Process StreamFab64 -ErrorAction SilentlyContinue)){ L "StreamFab not running: launching (clear failed entries)"; Start-Process $SFExe; Start-Sleep 60; SkipUpdater $S }
+    $o=@(& pwsh -NoProfile -File "$Root\HKTV-ClearFailed.ps1" -LogPath $Log) | ? { "$_".Trim().StartsWith('{') } | select -Last 1
+    if(-not $o){ L "WARNING: clear failed entries gave no result; batch continues"; $S.failedCleanup=@{ok=$false;msg='no result';at=(Iso (Get-Date))}; return }
+    $j=$o | ConvertFrom-Json
+    $S.failedCleanup=@{ok=[bool]$j.ok;before=$j.before;cleared=$j.cleared;after=$j.after;skipped=@($j.skipped);msg=[string]$j.msg;at=(Iso (Get-Date))}
+    if($j.ok){ L "cleared leftover Downloads entries: before=$($j.before) cleared=$($j.cleared) after=$($j.after) skipped=[$(@($j.skipped) -join '; ')]" }
+    else { L "WARNING: clear failed entries did not finish ($($j.msg)): before=$($j.before) cleared=$($j.cleared) after=$($j.after); batch continues" }
+  }catch{ L "WARNING: clear failed entries error: $($_.Exception.Message); batch continues" } }
 function Tick($S){
   SkipUpdater $S
   foreach($d in @(AllEps $S | ? { $_.result -eq 'done' -and -not $_.nas.found })){ NasCheck $S $d }
@@ -198,6 +214,7 @@ function Tick($S){
   elseif(-not $S.vpn.adapterUp){ if($S.hkNoVpnLogged -ne $true){ L "public IP is HK with no VPN adapter: no VPN needed"; $S.hkNoVpnLogged=$true } }
   if(-not (Vpn $S)){ if($S.state -ne 'WAITING_VPN'){ Err $S $next.ep 'vpn_off' ("FlyVPN not connected to Hong Kong (adapter up=$($S.vpn.adapterUp), country=$($S.vpn.country))") $null }; $S.state='WAITING_VPN'; return }
   if(-not $S.mutedOnce){ MuteNow $S; $S.mutedOnce=$true } elseif(-not $S.dryRun -and -not [HKVol]::GetMute()){ MuteNow $S }
+  if(-not $S.failedCleared){ $S.failedCleared=$true; ClearFailedEntries $S }   # Angus 12 Dec 2026 11:13 PM PT: leftover failed entries removed once per batch, before the first episode is queued
   while([int]$next.attempts -lt $MaxAttempts){
     $next.attempts=[int]$next.attempts+1; $S.currentEp=$next.ep; $S.state='STARTING_EP'; $next.result='starting'; $next.startedAt=Iso (Get-Date); Save $S
     L "$(ShowLabel $S $next) : start attempt $($next.attempts)"
@@ -531,6 +548,16 @@ if($FileDrama){ $yy=$Year; $why=''
   if($why){ $why; exit 1 }
   $rs=Move-DramaFolder $FileDrama $yy ([bool]$DryRun); "$($rs.status): $($rs.msg)"; exit $(if($rs.status -in 'moved','dry'){0}else{1}) }   # manual: -FileDrama <show folder> (-Year yyyy | -ShowUrl <programme url>) [-DryRun]
 if($RenameFolder){ Rename-ShowFolder $RenameFolder ([bool]$DryRun) 0 $null | % { $_ }; exit 0 }   # manual: -RenameFolder <show subfolder> [-DryRun]
+if($ClearFailedOnly){   # manual: -ClearFailedOnly [-DryRun] [-Force]  removes (or with -DryRun only lists) leftover failed entries in StreamFab's Downloading list; quits StreamFab if this run launched it; restores mute/volume
+  $old=Load; if($old -and -not (Terminal $old) -and -not $Force){ "A batch is active ($($old.batch), $($old.state)). Not touching StreamFab. Use -Force to run anyway."; exit 1 }
+  $wasMuted=[HKVol]::GetMute(); $lvl=[HKVol]::GetLevel(); $launched=$false
+  try{ [HKVol]::SetMute($true)
+    if(-not (Get-Process StreamFab64 -ErrorAction SilentlyContinue)){ L "clear-failed-only: launching StreamFab"; Start-Process $SFExe; $launched=$true; Start-Sleep 45; SkipUpdater $null }
+    $o=@(& pwsh -NoProfile -File "$Root\HKTV-ClearFailed.ps1" -LogPath $Log $(if($DryRun){'-ListOnly'})) | ? { "$_".Trim().StartsWith('{') } | select -Last 1
+    if($o){ L "clear-failed-only$(if($DryRun){' (list only)'}): $o"; $o } else { L "clear-failed-only: no result"; "no result" } }
+  finally{ if($launched){ $pp=Get-Process StreamFab64 -ErrorAction SilentlyContinue; if($pp){ $pp | % { $_.CloseMainWindow() | Out-Null }; for($i=0;$i -lt 15 -and (Get-Process StreamFab64 -ErrorAction SilentlyContinue);$i++){ Start-Sleep 2 }; if(Get-Process StreamFab64 -ErrorAction SilentlyContinue){ Stop-Process -Name StreamFab64 -Force } }; L "clear-failed-only: StreamFab quit" }
+    [HKVol]::SetLevel($lvl); [HKVol]::SetMute($wasMuted) }
+  exit 0 }
 if($Status){ $S=Load; if($S){ SyncView $S; "{0}  state={1}  show {2}/{3}  current ep={4}  updated={5}  vpnStartedByBatch={6}  initiator={7}" -f $S.batch,$S.state,$(if($S.currentShow){$S.currentShow}else{1}),$(if($S.showTotal){$S.showTotal}else{1}),$S.currentEp,$S.updatedAt,$S.vpnStartedByBatch,$(if($S.initiator){$S.initiator}else{'IT Lead'})
   if($S.vpn){ "  vpn: ok=$($S.vpn.ok) country=$($S.vpn.country) adapterUp=$($S.vpn.adapterUp) ($($S.vpn.reason))" }
   $list=$(if($S.shows){$S.shows}else{@(@{index=1;title=$S.title;url=$S.showUrl;episodes=$S.episodes;state=''})})
