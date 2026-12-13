@@ -15,6 +15,7 @@ public class HK{
 [DllImport("user32.dll")]public static extern IntPtr GetForegroundWindow();
 [DllImport("user32.dll")]public static extern uint GetWindowThreadProcessId(IntPtr h,out uint p);
 [DllImport("user32.dll")]public static extern bool ShowWindow(IntPtr h,int c);
+[DllImport("user32.dll")]public static extern bool IsIconic(IntPtr h);
 public delegate bool EP(IntPtr h,IntPtr l);
 [DllImport("user32.dll")]static extern bool EnumWindows(EP e,IntPtr l);
 [DllImport("user32.dll")]static extern bool IsWindowVisible(IntPtr h);
@@ -31,7 +32,10 @@ function ById($id){ $R.FindFirst([System.Windows.Automation.TreeScope]::Descenda
 function Inv($e){ $e.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
 function FG{ $p=0; [HK]::GetWindowThreadProcessId([HK]::GetForegroundWindow(),[ref]$p)|Out-Null; $p }
 function Pop([string]$why=''){ try{ & pwsh -NoProfile -File 'C:\Users\Angus Hui\Scripts\HKTV-Popups.ps1' -Ep $Ep -Why $why | Out-Null }catch{} }
-function Front{ Pop 'front'; [HK]::keybd_event(0x12,0,0,[UIntPtr]::Zero); [HK]::SetForegroundWindow($sf.MainWindowHandle)|Out-Null; [HK]::keybd_event(0x12,0,2,[UIntPtr]::Zero); Start-Sleep -Milliseconds 700; (FG) -eq $sf.Id }
+# IT Lead 12 Dec 2026 (Angus 6:35 PM PT): Front now restores a minimized StreamFab, retries up to 3 times and checks it really is in front; EnsureFront runs it before each option click / menu open when something else (e.g. a Chrome Remote Desktop window) holds the foreground.
+function MainH{ $p=Get-Process -Id $sf.Id -ErrorAction SilentlyContinue; if($p -and $p.MainWindowHandle -ne 0){ $p.MainWindowHandle } else { $sf.MainWindowHandle } }
+function Front{ Pop 'front'; $ok=$false; for($f=0;$f -lt 3 -and -not $ok;$f++){ $h=MainH; if([HK]::IsIconic($h)){ [HK]::ShowWindow($h,9)|Out-Null; Start-Sleep -Milliseconds 500 }; [HK]::keybd_event(0x12,0,0,[UIntPtr]::Zero); [HK]::SetForegroundWindow($h)|Out-Null; [HK]::keybd_event(0x12,0,2,[UIntPtr]::Zero); Start-Sleep -Milliseconds 700; $ok=((FG) -eq $sf.Id) }; $ok }
+function EnsureFront([string]$why){ $h=MainH; if(([HK]::IsIconic($h)) -or ((FG) -ne $sf.Id)){ $fp=FG; $r=Front; L "ep $Ep : StreamFab was not in front before $why (foreground pid $fp), brought it back: $(if($r){'ok'}else{'FAILED'})"; return $r }; return $true }
 $DNid='StreamMainWnd.FabDialogExClass.content.widgetBody.widget.content.widget_bottom.widget_btn.widget_submissionButtons.pushButton_downloadNow'
 $SFLog='C:\Users\Angus Hui\Documents\StreamFab\StreamFab\Log\StreamFab.log'
 $Tmp='C:\Users\Angus Hui\Documents\StreamFab\StreamFab\Temp\outputTemp\DRM MPD'
@@ -63,7 +67,7 @@ if($LoginTest){ $didLogin=$true;
 # Re-open the show URL, wait for the page, dismiss the ad overlay. The list loop below also re-opens the show page and scrolls when the list is still missing.
 $addrEl=ById 'StreamMainWnd.widget_Main.widgetRight.stackedWidget.pageBrower.tabWidget.browserChromeHost.StreamNavigateBar.widgetEdit.lineEdit'
 function CurUrl { try{ return [string]$addrEl.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value }catch{ return '' } }
-function OpenShow { Pop 'open-show'; $addrEl.SetFocus(); $addrEl.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($ShowUrl); Start-Sleep -Milliseconds 300; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 12
+function OpenShow { Pop 'open-show'; EnsureFront 'open-show' | Out-Null; $addrEl.SetFocus(); $addrEl.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).SetValue($ShowUrl); Start-Sleep -Milliseconds 300; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep 12
   $ad=ById 'dismiss-button'; if($ad){ try{Inv $ad}catch{} }
   $script:ov = & "$PSScriptRoot\HKTV-Overlay.ps1" -Ep $Ep -LogPath $LogPath -ShotPath $OverlayShotPath | select -Last 1 }
 $u=CurUrl
@@ -98,7 +102,7 @@ if(-not $ok){ L "ep $Ep : stream info never loaded" }
 Start-Sleep 3
 # 4 open the download dialog
 for($j=0;$j -lt 4 -and -not (ById $DNid);$j++){ [HK]::HideToasters()|Out-Null; Front|Out-Null; $mpd=$null; for($q=0;$q -lt 20 -and -not $mpd;$q++){ $mpd=$R.FindFirst([System.Windows.Automation.TreeScope]::Descendants,(New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty,'M3U8AnalyzeButton'))); if($mpd -and ($mpd.Current.IsOffscreen -or $mpd.Current.BoundingRectangle.Width -le 0)){ $mpd=$null }; if(-not $mpd){ Start-Sleep 3 } }
-  if($mpd){ Pop 'mpd-click'; $mr=$mpd.Current.BoundingRectangle; $mx=[int]($mr.X+$mr.Width/2); $my=[int]($mr.Y+$mr.Height/2); L "ep $Ep : MPD button at $mx,$my (try $($j+1))"; [HK]::Click($mx,$my) } else { L "ep $Ep : MPD button not found" }
+  if($mpd){ Pop 'mpd-click'; EnsureFront 'mpd-click' | Out-Null; $mr=$mpd.Current.BoundingRectangle; $mx=[int]($mr.X+$mr.Width/2); $my=[int]($mr.Y+$mr.Height/2); L "ep $Ep : MPD button at $mx,$my (try $($j+1))"; [HK]::Click($mx,$my) } else { L "ep $Ep : MPD button not found" }
   Start-Sleep 8 }
 if(-not (ById $DNid)){ L "ep $Ep : download dialog did not open"; exit 5 }
 # 5 options (rewritten 10 Dec 2026 evening): top resolution, EVERY audio, EVERY subtitle. Controls found by UIA id suffix inside the dialog (no screen coordinates). Verified by re-reading the combo values before Download Now.
@@ -106,7 +110,7 @@ $UA=[System.Windows.Automation.AutomationElement]
 function DlgRoot { $R.FindFirst([System.Windows.Automation.TreeScope]::Descendants,(New-Object System.Windows.Automation.PropertyCondition($UA::ClassNameProperty,'DRMDownLoaderTryOutDialog'))) }
 function DlgCtl($sfx){ $d=DlgRoot; if(-not $d){ return $null }; foreach($x in $d.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)){ if($x.Current.AutomationId.EndsWith('.'+$sfx)){ return $x } }; return $null }
 function CtlVal($e){ try{ return [string]$e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value }catch{ return '' } }
-function ClickEl($e){ Pop 'click'; $r=$e.Current.BoundingRectangle; [HK]::Click([int]($r.X+$r.Width/2),[int]($r.Y+$r.Height/2)) }
+function ClickEl($e){ Pop 'click'; EnsureFront 'click' | Out-Null; $r=$e.Current.BoundingRectangle; [HK]::Click([int]($r.X+$r.Width/2),[int]($r.Y+$r.Height/2)) }
 function PopupItems { $res=@(); foreach($p in $R.FindAll([System.Windows.Automation.TreeScope]::Children,(New-Object System.Windows.Automation.PropertyCondition($UA::ClassNameProperty,'QComboBoxPrivateContainer')))){ foreach($i in $p.FindAll([System.Windows.Automation.TreeScope]::Descendants,(New-Object System.Windows.Automation.PropertyCondition($UA::ControlTypeProperty,[System.Windows.Automation.ControlType]::ListItem)))){ $b=$i.Current.BoundingRectangle; if($b.Width -gt 0 -and $b.Height -gt 0 -and -not $i.Current.IsOffscreen){ $res+=$i } } }; return $res }
 function OpenCombo($cb){ for($t=0;$t -lt 3;$t++){ ClickEl $cb; for($w=0;$w -lt 8;$w++){ Start-Sleep -Milliseconds 400; $it=@(PopupItems); if($it.Count -gt 0){ return $it } } }; return @() }
 function CloseCombo { $e=DlgCtl 'labelDownloadSettings'; if($e){ ClickEl $e }; Start-Sleep -Milliseconds 600 }

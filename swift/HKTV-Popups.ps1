@@ -46,12 +46,19 @@ $sfKeepClass='^(StreamMainWnd|DRMDownLoaderTryOutDialog|LicenseInfoOptionsDlg|CF
 $closed=0
 try{ $n=& pwsh -NoProfile -File (Join-Path (Split-Path $PSCommandPath) 'HKTV-Updater.ps1') -LogPath $LogPath; if([int]("$n".Trim()) -gt 0){ $closed+=[int]("$n".Trim()) } }catch{}   # Angus 11 Dec 2026: Skip this version
 function PName($pid2){ try{ (Get-Process -Id $pid2 -ErrorAction Stop).ProcessName }catch{ '?' } }
+# IT Lead 12 Dec 2026 (Angus 6:35 PM PT): misfits ep 9 failed because this script closed Chrome Remote Desktop viewer windows (remoting_desktop, class #32770) and stole focus.
+# Never close or touch a window owned by a Chrome Remote Desktop process: decided by the owning process (name, or exe under "Chrome Remote Desktop"), not by title.
+$remoteProc='^(remoting_.*|chromoting.*|remote_assistance_host.*)$'
+$remoteCache=@{}
+function IsRemotePath([string]$p){ [bool]($p -and $p -match 'Chrome Remote Desktop') }
+function IsRemoteProc([string]$pn,[int]$procId){ if($pn -match $remoteProc){ return $true }; if($remoteCache.ContainsKey($procId)){ return $remoteCache[$procId] }; $r=$false; try{ $r=(IsRemotePath ((Get-Process -Id $procId -ErrorAction Stop).Path)) }catch{}; $remoteCache[$procId]=$r; return $r }
 function CloseWin($w,$pn,$why){ [HKP]::PostMessage($w.H,0x10,[IntPtr]::Zero,[IntPtr]::Zero) | Out-Null; L "popup closed ($why): $pn '$($w.Title)' class=$($w.Cls) $ctx"; $script:closed++ }
 $fg=[HKP]::GetForegroundWindow()
 $wins=[HKP]::All()
 foreach($w in $wins){
   if($w.Pid -eq $me){ continue }
   $pn=PName $w.Pid
+  if(IsRemoteProc $pn ([int]$w.Pid)){ L "remoting window seen and ignored: $pn '$($w.Title)' class=$($w.Cls) $ctx"; continue }   # Chrome Remote Desktop: never close, never touch
   if($pn -eq 'StreamUpdate' -or $w.Title -eq 'LiveUpdate'){ continue }   # updater dialog: only HKTV-Updater.ps1 handles it (Skip this version), never close it here
   if($pn -match $protectProc){ if($pn -ne 'StreamFab64'){ continue } }
   if($w.Cls -match '^(Shell_TrayWnd|Shell_SecondaryTrayWnd|Progman|WorkerW|NotifyIconOverflowWindow|TaskListThumbnailWnd|XamlExplorerHostIslandWindow)$'){ continue }
