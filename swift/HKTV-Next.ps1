@@ -1,5 +1,5 @@
 # HKTV-Next.ps1 - IT Lead, 10 Dec 2026. Starts one myTV SUPER episode in StreamFab (MPD download).
-param([string]$ShowUrl,[string]$Title,[int]$Ep,[string]$LogPath='C:\Users\Angus Hui\Scripts\HKTV-Watch.log',[string]$ShotPath='',[string]$OverlayShotPath='', [switch]$LoginTest)
+param([string]$ShowUrl,[string]$Title,[int]$Ep,[string]$LogPath='C:\Users\Angus Hui\Scripts\HKTV-Watch.log',[string]$ShotPath='',[string]$OverlayShotPath='', [switch]$LoginTest, [switch]$FindOnly)
 $ErrorActionPreference='Continue'
 $Log=$LogPath
 function L($m){ Add-Content -Path $Log -Value ("{0}  {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'),$m) -Encoding utf8 }
@@ -77,9 +77,47 @@ $hc=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Autom
 $pat=$(if($Title){'^'+[regex]::Escape($Title)}else{'^.*'})+' 第 '+$Ep+' 集 '
 $mc=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::NameProperty,'觀看更多集數')
 $link=$null
+# IT Lead 14 Dec 2026 (Angus OK 6:04 PM PT): long shows (e.g. 歡樂今宵, ~492 eps) have a 集數 range dropdown ("492-393集", groups of ~100, newest first). If the dropdown exists and its current range does not contain this episode, pick the range that does, then search the list as before. Shows without the dropdown are untouched (SelectRange returns 'none').
+# -FindOnly: locate the episode link, log its name and exit 0 WITHOUT opening it (nothing is added to StreamFab's download queue).
+function RangeOf([string]$s){ if($s -match '(\d+)\s*[-~\u2013\u2014]\s*(\d+)'){ $a=[int]$Matches[1]; $b=[int]$Matches[2]; return @([Math]::Min($a,$b),[Math]::Max($a,$b)) }; return $null }
+$cbc=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::ComboBox)
+function FindRangeCombo { try{ foreach($c in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants,$cbc)){ $v=''; try{ $v=[string]$c.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value }catch{}; $nm=''; try{ $nm=[string]$c.Current.Name }catch{}
+    foreach($s in @($v,$nm)){ if($s -and $s -match '\d+\s*[-~\u2013\u2014]\s*\d+\s*\u96c6'){ return @{ el=$c; val=$s } } } } }catch{ L "ep $Ep : range dropdown search error: $($_.Exception.Message)" }; return $null }
+$script:rangeTries=0; $script:rangeLogged=$false
+# returns 'none' (no dropdown), 'ok' (current range already has the episode), 'changed' (selected another range), 'failed'
+function SelectRange {
+  $cb=FindRangeCombo; if(-not $cb){ return 'none' }
+  $cur=RangeOf $cb.val
+  if($cur -and $Ep -ge $cur[0] -and $Ep -le $cur[1]){ if(-not $script:rangeLogged){ L "ep $Ep : range dropdown is on '$($cb.val)', which contains episode $Ep"; $script:rangeLogged=$true }; return 'ok' }
+  if($script:rangeTries -ge 4){ return 'failed' }
+  $script:rangeTries++
+  L "ep $Ep : range dropdown found, now '$($cb.val)', need the range containing episode $Ep (try $($script:rangeTries))"
+  Pop 'range'; EnsureFront 'range-dropdown' | Out-Null
+  $el=$cb.el; $ex=$false
+  try{ $el.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand(); $ex=$true }catch{ try{ $rc=$el.Current.BoundingRectangle; [HK]::Click([int]($rc.X+$rc.Width/2),[int]($rc.Y+$rc.Height/2)); $ex=$true }catch{} }
+  Start-Sleep -Milliseconds 1500
+  $oc=New-Object System.Windows.Automation.OrCondition((New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::ListItem)),(New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::MenuItem)))
+  $opt=$null; $seen=@()
+  foreach($win in $R.FindAll([System.Windows.Automation.TreeScope]::Children,(New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ProcessIdProperty,$sf.Id)))){
+    foreach($x in $win.FindAll([System.Windows.Automation.TreeScope]::Descendants,$oc)){ $n=[string]$x.Current.Name; if($n -match '^\s*\d+\s*[-~\u2013\u2014]\s*\d+\s*\u96c6'){ $seen+=$n; $rg=RangeOf $n; if(-not $opt -and $rg -and $Ep -ge $rg[0] -and $Ep -le $rg[1]){ $opt=$x; $optName=$n } } } }
+  L "ep $Ep : range dropdown opened=$ex, options seen: $($seen -join ' | ')"
+  if(-not $opt){ L "ep $Ep : no range option contains episode $Ep"; try{ [System.Windows.Forms.SendKeys]::SendWait('{ESC}') }catch{}; return 'failed' }
+  $did=$false
+  try{ $opt.GetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern).Select(); $did=$true }catch{}
+  if(-not $did){ try{ Inv $opt; $did=$true }catch{} }
+  if(-not $did){ try{ $rc=$opt.Current.BoundingRectangle; [HK]::Click([int]($rc.X+$rc.Width/2),[int]($rc.Y+$rc.Height/2)); $did=$true }catch{} }
+  Start-Sleep 3
+  try{ $el.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Collapse() }catch{}
+  Start-Sleep 2
+  $cb2=FindRangeCombo; $nv=$(if($cb2){ $cb2.val }else{ '?' }); $r2=RangeOf $nv
+  $okr=($r2 -and $Ep -ge $r2[0] -and $Ep -le $r2[1])
+  L "ep $Ep : selected range option '$optName' (select ok=$did); dropdown now '$nv' -> $(if($okr){'OK'}else{'NOT CONFIRMED'})"
+  if($okr){ $script:rangeLogged=$true; Start-Sleep 4; return 'changed' } else { return 'failed' }
+}
 for($try=1;$try -le 8 -and -not $link;$try++){
   foreach($h in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants,$hc)){ if($h.Current.Name -match $pat){$link=$h;break} }
   if($link){break}
+  $rs=SelectRange; if($rs -eq 'changed'){ continue }
   $m=$w.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$mc)
   if($m){
     $tw=[System.Windows.Automation.TreeWalker]::ControlViewWalker; $done=$false
@@ -90,6 +128,7 @@ for($try=1;$try -le 8 -and -not $link;$try++){
   Start-Sleep 4
 }
 if(-not $link){ L "ep $Ep : episode link not found"; exit 4 }
+if($FindOnly){ $fc=FindRangeCombo; $fn=[string]$link.Current.Name; L "ep $Ep : FIND-ONLY: found episode link '$fn' (range dropdown: $(if($fc){ $fc.val }else{ 'none' })); not opened, nothing downloaded"; Write-Output "FOUND: $fn | range: $(if($fc){ $fc.val }else{ 'none' })"; exit 0 }
 Inv $link; $start=Get-Date; Start-Sleep 10
 $ad=ById 'dismiss-button'; if($ad){ try{Inv $ad}catch{} }
 $ov = & "$PSScriptRoot\HKTV-Overlay.ps1" -Ep $Ep -LogPath $LogPath -ShotPath $OverlayShotPath | select -Last 1
