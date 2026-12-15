@@ -80,9 +80,10 @@ $link=$null
 # IT Lead 14 Dec 2026 (Angus OK 6:04 PM PT): long shows (e.g. 歡樂今宵, ~492 eps) have a 集數 range dropdown ("492-393集", groups of ~100, newest first). If the dropdown exists and its current range does not contain this episode, pick the range that does, then search the list as before. Shows without the dropdown are untouched (SelectRange returns 'none').
 # -FindOnly: locate the episode link, log its name and exit 0 WITHOUT opening it (nothing is added to StreamFab's download queue).
 function RangeOf([string]$s){ if($s -match '(\d+)\s*[-~\u2013\u2014]\s*(\d+)'){ $a=[int]$Matches[1]; $b=[int]$Matches[2]; return @([Math]::Min($a,$b),[Math]::Max($a,$b)) }; return $null }
-$cbc=New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::ComboBox)
+# 14 Dec 2026 (inspected in StreamFab 7.0.6.2): on myTV SUPER the 集數 dropdown is a Button named '492-393集 492-393集' (patterns ExpandCollapse + ScrollItem); expanded, it shows a List of ListItems ('392-292集' ...) with Invoke + SelectionItem. A real <select> would be a ComboBox, so both are accepted.
+$cbc=New-Object System.Windows.Automation.OrCondition((New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::ComboBox)),(New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Button)))
 function FindRangeCombo { try{ foreach($c in $w.FindAll([System.Windows.Automation.TreeScope]::Descendants,$cbc)){ $v=''; try{ $v=[string]$c.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value }catch{}; $nm=''; try{ $nm=[string]$c.Current.Name }catch{}
-    foreach($s in @($v,$nm)){ if($s -and $s -match '\d+\s*[-~\u2013\u2014]\s*\d+\s*\u96c6'){ return @{ el=$c; val=$s } } } } }catch{ L "ep $Ep : range dropdown search error: $($_.Exception.Message)" }; return $null }
+    foreach($s in @($v,$nm)){ if($s -and $s -match '^\s*\d+\s*[-~\u2013\u2014]\s*\d+\s*\u96c6'){ return @{ el=$c; val=$s } } } } }catch{ L "ep $Ep : range dropdown search error: $($_.Exception.Message)" }; return $null }
 $script:rangeTries=0; $script:rangeLogged=$false
 # returns 'none' (no dropdown), 'ok' (current range already has the episode), 'changed' (selected another range), 'failed'
 function SelectRange {
@@ -94,6 +95,7 @@ function SelectRange {
   L "ep $Ep : range dropdown found, now '$($cb.val)', need the range containing episode $Ep (try $($script:rangeTries))"
   Pop 'range'; EnsureFront 'range-dropdown' | Out-Null
   $el=$cb.el; $ex=$false
+  try{ $el.GetCurrentPattern([System.Windows.Automation.ScrollItemPattern]::Pattern).ScrollIntoView(); Start-Sleep -Milliseconds 800 }catch{}
   try{ $el.GetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern).Expand(); $ex=$true }catch{ try{ $rc=$el.Current.BoundingRectangle; [HK]::Click([int]($rc.X+$rc.Width/2),[int]($rc.Y+$rc.Height/2)); $ex=$true }catch{} }
   Start-Sleep -Milliseconds 1500
   $oc=New-Object System.Windows.Automation.OrCondition((New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::ListItem)),(New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::MenuItem)))
