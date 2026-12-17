@@ -7,7 +7,7 @@
 #   Start:  pwsh -File ViuTV-Runner.ps1 -Start -Name "<batch>" -Initiator "IT Lead" -ListFile <file> [-Dest <folder>]
 #           list file: one episode per line:  <label> | <url> | <match regex> | <episode number to pick on the page, optional>
 #   Tick:   ViuTV-Runner.ps1 -Tick     Status: -Status     Stop: -Stop
-param([switch]$Start, [switch]$Tick, [switch]$Status, [switch]$Stop, [switch]$SignIn, [string]$Name = '', [string]$Initiator = 'IT Lead', [string]$ListFile = '', [string]$Dest = '')
+param([switch]$Start, [switch]$Tick, [switch]$Status, [switch]$Stop, [switch]$SignIn, [switch]$ClearFailed, [switch]$DryRun, [string]$Name = '', [string]$Initiator = 'IT Lead', [string]$ListFile = '', [string]$Dest = '')
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $ErrorActionPreference = 'Continue'
 $Dir    = 'C:\Users\Angus Hui\Scripts\ViuTV-Runner'
@@ -42,7 +42,30 @@ if ($Start) {
   "runner started: $($items.Count) items"
   exit 0
 }
-if (-not $Tick -and -not $SignIn) { 'use -Start, -Tick, -Status, -SignIn or -Stop'; exit 2 }
+# ---- 16 Dec 2026 clearfix (Angus ~7:51 PM PT: "Can the script take care of it like MyTVSuper scripts" / "delete the fail or leftover download from list") ----
+# The leftover failed / "Ready to Download" rows in StreamFab's Downloads > Downloading list are removed by HKTV-ClearFailed.ps1 (same as myTV SUPER):
+# once on the first tick of a batch, before the first episode is started, and once when all items have ended (runnerState FINISHED), before wrap-up quits StreamFab.
+# Wrap-up can also run it by hand before quitting StreamFab:  pwsh -File ViuTV-Runner.ps1 -ClearFailed [-DryRun]   (-DryRun = list only)
+# Rows of this batch's episodes that are not done yet are protected. A failure is only a WARNING in runner.log; the batch carries on.
+# Only failed / leftover rows are removed; the Downloaded history and video files are never touched.
+function Clear-Leftovers([switch]$Dry, [string]$When = '') {
+  try {
+    if (-not (Get-Process StreamFab64 -ErrorAction SilentlyContinue)) { L "WARNING: clear leftover entries ($When): StreamFab is not running; skipped"; return $null }
+    $st = Load-State; $pf = Join-Path $Dir 'protect-titles.txt'
+    $prot = @(); if ($st) { $prot = @($st.items | Where-Object { $_.state -ne 'done' } | ForEach-Object { [string]$_.label }) }
+    [IO.File]::WriteAllLines($pf, [string[]]$prot, (New-Object Text.UTF8Encoding($true)))
+    $a = @('-NoProfile', '-File', 'C:\Users\Angus Hui\Scripts\HKTV-ClearFailed.ps1', '-LogPath', $Log, '-ProtectTitlesFile', $pf); if ($Dry) { $a += '-DryRun' }
+    $o = @(& pwsh @a) | Where-Object { "$_".Trim().StartsWith('{') } | Select-Object -Last 1
+    if (-not $o) { L "WARNING: clear leftover entries ($When) gave no result; batch continues"; return $null }
+    $j = $o | ConvertFrom-Json
+    if ($j.ok) { L "cleared leftover Downloads entries ($When)$(if($Dry){' (dry run, list only)'}): before=$($j.before) cleared=$($j.cleared) after=$($j.after) listed=[$(@($j.listed) -join '; ')] skipped=[$(@($j.skipped) -join '; ')] protected=[$(@($j.protected) -join '; ')]" }
+    else { L "WARNING: clear leftover entries ($When) did not finish ($($j.msg)): before=$($j.before) cleared=$($j.cleared) after=$($j.after); batch continues" }
+    return $o
+  } catch { L "WARNING: clear leftover entries ($When) error: $($_.Exception.Message); batch continues"; return $null }
+}
+
+if ($ClearFailed) { $o = Clear-Leftovers -Dry:$DryRun -When 'manual'; if ($o) { $o } else { 'no result (see runner.log)' }; exit 0 }   # 16 Dec 2026 clearfix
+if (-not $Tick -and -not $SignIn) { 'use -Start, -Tick, -Status, -SignIn, -ClearFailed or -Stop'; exit 2 }
 
 # ---------------- tick ----------------
 $S = Load-State
@@ -52,6 +75,7 @@ try { $lock = [IO.File]::Open($LockF, 'OpenOrCreate', 'ReadWrite', 'None') } cat
 try {
 if ($S) { $S.heartbeat = Iso (Get-Date); Save-State $S }
 if ($S) { $items = @($S.items) } else { $items = @() }
+if ($Tick -and $S -and -not $S.leftoverClearedStart) { $S | Add-Member -NotePropertyName leftoverClearedStart -NotePropertyValue $true -Force; Save-State $S; Clear-Leftovers -When 'batch start' | Out-Null }   # 16 Dec 2026 clearfix: once per batch, before the first episode
 
 function Log-Lines-Since([datetime]$since) {
   $out = @()
@@ -364,6 +388,7 @@ function Next-Item {
   if (-not $nx) {
     $S.runnerState = 'FINISHED'; $S.current = $null; $S.heartbeat = Iso (Get-Date); Save-State $S
     L ("ALL ITEMS ENDED: " + (($items | ForEach-Object { "$($_.label)=$($_.state)" }) -join ', '))
+    Save-State $S; Clear-Leftovers -When 'all items ended' | Out-Null   # 16 Dec 2026 clearfix: wrap-up clear before StreamFab is quit
     Disable-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue | Out-Null
     return
   }

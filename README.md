@@ -88,7 +88,7 @@ Requests start with "ViuTV <drama or show name> [episodes]", a viu.tv link, or a
 
 | File | What it does |
 |---|---|
-| `swift/ViuTV-Runner.ps1` | One-at-a-time runner. Scheduled task "ViuTV runner" calls `-Tick` every 2 min while a runner batch is active. `-Start -Name <batch> -Initiator "IT Lead" -ListFile <list> [-Dest <folder>]`, `-Status`, `-Stop`, `-SignIn`. State and log: `C:\Users\Angus Hui\Scripts\ViuTV-Runner\`. |
+| `swift/ViuTV-Runner.ps1` | One-at-a-time runner. Scheduled task "ViuTV runner" calls `-Tick` every 2 min while a runner batch is active. `-Start -Name <batch> -Initiator "IT Lead" -ListFile <list> [-Dest <folder>]`, `-Status`, `-Stop`, `-SignIn`, `-ClearFailed [-DryRun]`. State and log: `C:\Users\Angus Hui\Scripts\ViuTV-Runner\`. |
 | `swift/ViuTV-Batch-Register.ps1` | Registers (`-Name -Initiator -Items [-Dest] [-StartedAt]`), shows (`-Show`) or clears (`-Clear`) a batch for the watcher. |
 | `swift/ViuTV-Status.ps1` | Scheduled task "ViuTV status" (every 4 min while a batch is registered). Reads StreamFab.log and the runner state, writes `ViuTV-Batch\ViuTV-batch-status.json`, mirrored to `\\HuiNAS\Backup\TMP\`. |
 | `swift/Save-ViuTV-Cred.ps1` | Angus runs it himself; it asks for the viu.tv login and stores it in Windows Credential Manager as `HKTV-ViuTV`. No login is stored in this repository. |
@@ -203,3 +203,7 @@ No passwords, tokens, webhook signing secrets, webhook URLs, keys or credential 
 Redacted in this repository: the webhook URLs in `mac-mini/streamfab-watch/routes.json`, `watch.py` and `README.md`, replaced with `<REDACTED - see credential-locations.md>`.
 
 Left out on purpose: logs, status/state files, screenshots, media, `.bak` backups, test and scratch folders, secret files (`.webhook-secret*`), and old bank login/statement scripts.
+
+### Clearing failed/leftover StreamFab download rows (16 Dec 2026)
+
+`HKTV-ClearFailed.ps1` no longer clicks a fixed spot for the trash icon. It finds the row through UI Automation, hovers the row so its icons show, clicks the rightmost icon (the trash; the play/start icon is to its left) and checks that the Delete Task dialog names the same title before pressing Delete. The group header's "Failed: 0" counter is no longer mistaken for a row, and the group chevron is found by pixels. `ViuTV-Runner.ps1` now runs the same clear on its first tick (before the first episode) and when all items have ended; `ViuTV-Runner.ps1 -ClearFailed [-DryRun]` runs it by hand (wrap-up: before quitting StreamFab). Only failed or leftover "Ready to Download" rows in the Downloading list are removed; the Downloaded history and video files are never touched. On 16 Dec 2026 the fixed script cleared the leftover rows (Downloading 6 -> 0; Downloaded stayed 314). Live copies of `HKTV-Batch.ps1` and `HKTV-Move.ps1` from the SWIFT laptop are included. Backups on SWIFT: `*.bak-20261216-clearfix`.

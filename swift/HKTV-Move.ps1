@@ -79,8 +79,26 @@ $files = Get-ChildItem -Path $Src -Recurse -File -ErrorAction SilentlyContinue |
 $shows = @()
 if (@($files).Count) { $shows = @(Get-ShowWindows) }
 
+# NAS-offline pending manifest (Angus 13 Dec 2026 6:41 PM PT): files of batches that were saved locally while the NAS was offline are HELD here.
+# HKTV-Batch.ps1 -FilePending (task 'HKTV file pending') checks TVSeries first, then copies/verifies/files them. Held = a manifest entry with status downloading/pending/held-duplicate/warning:
+# its title is in the file name, or its recorded relative name matches. No manifest (or unreadable) = old behaviour, nothing held.
+$holdTitles = @(); $holdNames = @()
+try {
+  $pm = 'C:\Users\Angus Hui\Scripts\HKTV-Batch\pending-filing.json'
+  if (Test-Path -LiteralPath $pm) {
+    $pj = Get-Content -LiteralPath $pm -Raw -Encoding UTF8 | ConvertFrom-Json
+    foreach ($pe in @($pj.entries)) {
+      if ($pe.status -in 'downloading','pending','held-duplicate','warning') {
+        if ($pe.title) { $holdTitles += [string]$pe.title }
+        foreach ($pf in @($pe.localFiles)) { if ($pf.rel) { $holdNames += [string]$pf.rel } }
+      }
+    }
+  }
+} catch { Write-Log "pending manifest read failed (nothing held): $($_.Exception.Message)" }
+
 foreach ($f in $files) {
   $rel = $f.FullName.Substring($Src.Length).TrimStart('\')
+  if (($holdNames -contains $rel) -or (@($holdTitles | Where-Object { $f.Name.IndexOf($_, [StringComparison]::OrdinalIgnoreCase) -ge 0 }).Count -gt 0)) { continue }
   $destRoot = $Dst
   $folder = $null
   try { $folder = Get-SafeFolderName (Find-ShowTitle $f $shows) } catch { $folder = $null }

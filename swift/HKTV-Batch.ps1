@@ -4,7 +4,7 @@
 #           -Stop [-WrapUp]   -Resume   -Status
 # Rules (Angus): FlyVPN on Hong Kong first; highest resolution, every audio, every subtitle; one episode at a time;
 # mute before downloading; when ALL done quit StreamFab, unmute at 30%; FlyVPN is elevated: we use the 'HKTV VPN Connect/Disconnect' tasks. Angus 10 Dec 2026: a public IP in HK needs no VPN; disconnect at the end only if this batch started the VPN.
-param([string]$Initiator='IT Lead',[string]$FileDrama,[string]$Year,[string]$RenameFolder,[switch]$Start,[string]$ListFile,[switch]$Stop,[switch]$Resume,[switch]$Status,[switch]$WrapUp,[string]$ShowUrl,[string]$Title,[string]$Episodes,[string]$Name,[switch]$DryRun,[string]$SimShot,[int]$SimFail=0,[switch]$SimVpnOff,[string]$SimCountry='',[switch]$Force,[switch]$ClearFailedOnly)
+param([string]$Initiator='IT Lead',[string]$FileDrama,[string]$Year,[string]$RenameFolder,[switch]$Start,[string]$ListFile,[switch]$Stop,[switch]$Resume,[switch]$Status,[switch]$WrapUp,[string]$ShowUrl,[string]$Title,[string]$Episodes,[string]$Name,[switch]$DryRun,[string]$SimShot,[int]$SimFail=0,[switch]$SimVpnOff,[string]$SimCountry='',[switch]$Force,[switch]$ClearFailedOnly,[switch]$CheckOnly,[string]$TvRootOverride,[switch]$FilePending,[string]$PendingId,[string]$ScratchRoot,[switch]$PendingList)
 $ErrorActionPreference='Continue'
 $NL=[Environment]::NewLine
 $Root='C:\Users\Angus Hui\Scripts'
@@ -17,6 +17,9 @@ $RealLog='C:\Users\Angus Hui\Documents\StreamFab\StreamFab\Log\StreamFab.log'
 $RealTmp='C:\Users\Angus Hui\Documents\StreamFab\StreamFab\Temp\outputTemp\DRM MPD'
 $RealNas='\\HuiNAS\Movies\HKTV\DRM MPD'
 $StuckMin=10; $MaxAttempts=3; $NasWaitMin=45; $Vol=0.30
+$RealOut='C:\Users\Angus Hui\Documents\StreamFab\StreamFab\Output\DRM MPD'   # StreamFab's local output folder (HKTV-Move.ps1 moves finished files to the NAS from here)
+$PendF="$Dir\pending-filing.json"; $PendLog="$Dir\file-pending.log"            # NAS-offline pending-filing manifest and its log (13 Dec 2026)
+if($ScratchRoot){ $RealNas="$ScratchRoot\DRM MPD"; $Share="$ScratchRoot\Share"; $PendF="$ScratchRoot\pending-filing.json"; $PendLog="$ScratchRoot\file-pending.log" }   # test mode only
 New-Item -ItemType Directory -Path $Dir -Force | Out-Null
 function L($m){ Add-Content -Path $Log -Value ("{0}  {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'),$m) -Encoding utf8 }
 function SkipUpdater($S){ if($S -and $S.dryRun){ return }; try{ $n=& pwsh -NoProfile -File "$Root\HKTV-Updater.ps1" -LogPath $Log; if([int]("$n".Trim()) -gt 0){ L "StreamFab updater dialog skipped ($n)" } }catch{ L "SkipUpdater error: $($_.Exception.Message)" } }  # Angus 11 Dec 2026: updater dialog -> Skip this version, never Update Now / Cancel
@@ -44,7 +47,7 @@ public static class HKVol{
 
 function Load { if(Test-Path $StatF){ Get-Content $StatF -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable -DateKind String } else { $null } }
 function Save($S){ $S.updatedAt=Iso (Get-Date)
-  $S.shareOk=Test-Path $Share
+  $S.shareOk=[bool]((NasUp) -and (Test-Path $Share))
   if($S.shareOk){ foreach($e in @(AllEps $S)){ if($e.dialogShot -and (Test-Path $e.dialogShot) -and -not $e.shotShared){ $dst=$Share+'\'+$Pre+'dlg-s'+(ShowNo $e)+'-ep'+$e.ep+'.png'; try{ Copy-Item $e.dialogShot $dst -Force -ErrorAction Stop; $e.shotShared=$dst }catch{ L "shot copy failed: $($_.Exception.Message)" } } } }
   SyncView $S
   $S.logTail=@(Get-Content $Log -Tail 15 -Encoding utf8 -ErrorAction SilentlyContinue)
@@ -119,7 +122,7 @@ function Settings-AtFinish($S,$e){ $ls=SFLines $S (PD $e.startedAt)
 function TempDirFor($S,$e){ $p=Paths $S; $t=PD $e.startedAt
   Get-ChildItem $p.tmp -Directory -ErrorAction SilentlyContinue | ? { $_.CreationTime -gt $t.AddSeconds(-30) } | sort CreationTime | select -First 1 }
 function ShowFolderName($t){ if(-not $t){ return $null }; $n=([string]$t) -replace '[\\/:*?"<>|\x00-\x1F]',''; $n=$n.Trim().TrimEnd('.',' ').Trim(); if(-not $n -or $n -in '.','..'){ return $null }; $n }  # Angus 11 Dec 2026 1:46 PM PT: show subfolder name
-function NasCheck($S,$e){ $p=Paths $S; $t=(PD $e.startedAt).AddMinutes(-2); $ti=$(if($e.title){$e.title}else{$S.title}); if(-not $ti){ $ti='' }; $t4=$ti.Substring(0,[math]::Min(4,$ti.Length))
+function NasCheck($S,$e){ if(-not $S.dryRun -and -not (NasUp)){ return }; $p=Paths $S; $t=(PD $e.startedAt).AddMinutes(-2); $ti=$(if($e.title){$e.title}else{$S.title}); if(-not $ti){ $ti='' }; $t4=$ti.Substring(0,[math]::Min(4,$ti.Length))
   # look in the show subfolder DRM MPD\<show title>\ first (Angus 11 Dec 2026 1:46 PM PT), then in the root (older batches)
   $dirs=@(); $sf=ShowFolderName $ti; if($sf){ $sub=Join-Path $p.nas $sf; if(Test-Path -LiteralPath $sub -PathType Container){ $dirs+=$sub } }; $dirs+=$p.nas
   $f=$null; foreach($d in $dirs){ $f=Get-ChildItem -LiteralPath $d -File -Filter ('第'+$e.ep+'集*') -ErrorAction SilentlyContinue | ? { $_.Name -notlike '*-old-*' -and $_.LastWriteTime -gt $t -and (($ti -and $_.Name -like ('*'+$ti+'*')) -or ($t4 -and $_.Name -like ('*'+$t4+'*')) -or (-not $ti)) } | select -First 1; if($f){ break } }
@@ -148,17 +151,188 @@ function StartOne($S,$e){
 # HKTV-ClearFailed.ps1 does it through the StreamFab window (OCR reads each row's status; only "Ready to Download" / Fail / Error rows are deleted; active rows are skipped;
 # the Pause and Cancel buttons are never pressed; no video file is ever deleted). A failure here is only a WARNING in runner.log; the batch carries on.
 # Manual: HKTV-Batch.ps1 -ClearFailedOnly [-DryRun]   (-DryRun = list only). Rollback: restore HKTV-Batch.ps1.bak-20261213-clearfailed (and optionally delete HKTV-ClearFailed.ps1).
+# ---------- list clean (Angus 13 Dec 2026 7:02 PM PT) ----------
+# ProtectTitles: episode titles ("第N集 - <show>") of the batch in status.json that are still in progress or not yet saved (done but not on the NAS and not recorded as saved locally).
+# HKTV-ClearFailed.ps1 never removes a Downloading-list entry with such a title. Entries of earlier batches are not protected.
+function ProtectTitles($S){
+  $out=@(); if(-not $S -or (Terminal $S)){ return $out }
+  $list=$(if($S.shows){@($S.shows)}else{@(@{title=$S.title;episodes=$S.episodes})})
+  foreach($sh in $list){ $ti=$(if($sh.title){$sh.title}else{$S.title}); if(-not $ti){ continue }
+    foreach($e in @($sh.episodes)){ $saved=($e.nas -and ($e.nas.found -or $e.nas.pendingFiling)); if($e.result -ne 'done' -or -not $saved){ $out+=('第'+$e.ep+'集 - '+$ti) } } }
+  return $out }
+function WriteProtect($S,[string]$Path){ $t=@(ProtectTitles $S); [IO.File]::WriteAllLines($Path,[string[]]$t,[Text.UTF8Encoding]::new($true)); return $t }
+function ClearDownloadedHistory([switch]$Dry){   # Downloaded tab (finished-download history): list only when -Dry; otherwise remove entries through StreamFab's own dialog if it is verified not to delete files
+  try{ $a=@('-ClearDownloaded'); if($Dry){ $a+='-DryRun' }; $o=@(& pwsh -NoProfile -File "$Root\HKTV-DownloadedList.ps1" -LogPath $Log @a) | ? { "$_".Trim().StartsWith('{') } | select -Last 1
+    if($o){ L ("downloaded-history$(if($Dry){' (dry run)'}): " + $o) } else { L "WARNING: downloaded-history cleanup gave no result" } }catch{ L "WARNING: downloaded-history cleanup error: $($_.Exception.Message)" } }
 function ClearFailedEntries($S){
   if($S.dryRun){ L "DRY: would clear leftover failed entries from StreamFab's Downloads list"; return }
   try{
     if(-not (Get-Process StreamFab64 -ErrorAction SilentlyContinue)){ L "StreamFab not running: launching (clear failed entries)"; Start-Process $SFExe; Start-Sleep 60; SkipUpdater $S }
-    $o=@(& pwsh -NoProfile -File "$Root\HKTV-ClearFailed.ps1" -LogPath $Log) | ? { "$_".Trim().StartsWith('{') } | select -Last 1
+    $pf="$Dir\protect-titles.txt"; try{ WriteProtect $S $pf | Out-Null }catch{ L "protect list write failed: $($_.Exception.Message)" }
+    $o=@(& pwsh -NoProfile -File "$Root\HKTV-ClearFailed.ps1" -LogPath $Log -ProtectTitlesFile $pf) | ? { "$_".Trim().StartsWith('{') } | select -Last 1
     if(-not $o){ L "WARNING: clear failed entries gave no result; batch continues"; $S.failedCleanup=@{ok=$false;msg='no result';at=(Iso (Get-Date))}; return }
+    ClearDownloadedHistory
     $j=$o | ConvertFrom-Json
     $S.failedCleanup=@{ok=[bool]$j.ok;before=$j.before;cleared=$j.cleared;after=$j.after;skipped=@($j.skipped);msg=[string]$j.msg;at=(Iso (Get-Date))}
     if($j.ok){ L "cleared leftover Downloads entries: before=$($j.before) cleared=$($j.cleared) after=$($j.after) skipped=[$(@($j.skipped) -join '; ')]" }
     else { L "WARNING: clear failed entries did not finish ($($j.msg)): before=$($j.before) cleared=$($j.cleared) after=$($j.after); batch continues" }
   }catch{ L "WARNING: clear failed entries error: $($_.Exception.Message); batch continues" } }
+# ---------- NAS offline handling (Angus 13 Dec 2026 6:41 PM PT) ----------
+# If \\HuiNAS cannot be reached when a batch starts (e.g. Angus is travelling), -Start skips the TVSeries duplicate check, logs
+# "NAS OFFLINE - duplicate check skipped, saving locally" and starts the batch anyway. StreamFab already saves to the laptop first
+# (Output\DRM MPD; HKTV-Move.ps1 moves files to the NAS only when it is reachable). Every show of such a batch is recorded in the
+# pending-filing manifest HKTV-Batch\pending-filing.json (title, myTV SUPER id, main_cat, prod_year, local path, episodes, local files).
+# If the NAS is offline when the wrap-up runs, the files stay on the laptop, are recorded in the manifest, nothing fails or is deleted.
+# -FilePending (scheduled task "HKTV file pending", as angus: at logon, on network connect and every 30 min; silent no-op when the
+# manifest has no pending entry, the NAS is unreachable, a batch is active or StreamFab is running) processes the manifest when the NAS is back:
+#   1. dramas: the TVSeries duplicate check. A title already on TVSeries -> status held-duplicate: nothing is merged or overwritten, files stay on the laptop, warning to the initiator.
+#   2. copy each local file to \\HuiNAS\Movies\HKTV\DRM MPD\<show title>\ (temp name, size verified, then renamed); the local copy is deleted ONLY after the size is verified; an existing target is never overwritten (warning).
+#   3. dramas: the existing rename (01.mp4 ..., _rename-log.txt) and filing into TVSeries\<prod_year>\<title> (Move-DramaFolder: copy, verify, then remove the source; never overwrites). Shows stay in DRM MPD\<show title>.
+# Manual: -PendingList | -FilePending [-DryRun] [-PendingId <id> [-Force]]   (-Force = skip the duplicate check for that one entry, only when Angus says go ahead)
+# Test only: -ScratchRoot <folder> replaces \\HuiNAS paths (DRM MPD, TVSeries, Share, manifest) with <folder>\...; never touches real files or the real batch.
+# Rollback: copy HKTV-Batch.ps1.bak-20261213-nasoffline over HKTV-Batch.ps1 and disable the task "HKTV file pending".
+$PendTask='HKTV file pending'
+$PendSkipExt=@('.part','.tmp','.temp','.download','.crdownload','.hktv-tmp')
+$script:NasUpAt=$null; $script:NasUpVal=$false
+function NasUp([switch]$Fresh){   # $true when the NAS share is reachable (TCP 445 within 4 s, then Test-Path); cached 60 s per process
+  if($ScratchRoot){ return [bool](Test-Path -LiteralPath $ScratchRoot -PathType Container) }
+  if(-not $Fresh -and $script:NasUpAt -and ((Get-Date)-$script:NasUpAt).TotalSeconds -lt 60){ return $script:NasUpVal }
+  $probe=$(if($TvRootOverride){$TvRootOverride}else{'\\HuiNAS\Movies\HKTV'}); $ok=$true
+  if($probe -match '^\\\\([^\\]+)\\'){ $h=$matches[1]; $ok=$false; $tc=$null
+    try{ $tc=[Net.Sockets.TcpClient]::new(); $ar=$tc.BeginConnect($h,445,$null,$null); if($ar.AsyncWaitHandle.WaitOne(4000,$false)){ $tc.EndConnect($ar); $ok=$tc.Connected } }catch{ $ok=$false }
+    finally{ if($tc){ try{ $tc.Close() }catch{} } } }
+  if($ok){ $ok=[bool](Test-Path -LiteralPath $probe -PathType Container -ErrorAction SilentlyContinue) }
+  $script:NasUpAt=Get-Date; $script:NasUpVal=$ok; return $ok }
+function Pend-Lock{ $m=[System.Threading.Mutex]::new($false,'Global\HKTVPendingManifest'); $got=$false
+  try{ $got=$m.WaitOne(30000) }catch [System.Threading.AbandonedMutexException]{ $got=$true }
+  if(-not $got){ $m.Dispose(); throw 'pending manifest is locked' }; return $m }
+function Pend-Unlock($m){ try{ $m.ReleaseMutex() }catch{}; $m.Dispose() }
+function Pend-Read{ $r=@{version=1;entries=@()}
+  if(Test-Path -LiteralPath $PendF){ try{ $j=Get-Content -LiteralPath $PendF -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable -DateKind String; if($j -and $j.entries){ $r=$j; $r.entries=@($j.entries) } }catch{ throw "pending manifest unreadable: $($_.Exception.Message)" } }
+  return $r }
+function Pend-Write($M){ $M.updatedAt=Iso (Get-Date); $j=$M | ConvertTo-Json -Depth 10; $d=Split-Path $PendF -Parent
+  if(-not (Test-Path -LiteralPath $d)){ New-Item -ItemType Directory -Path $d -Force | Out-Null }
+  [IO.File]::WriteAllText("$PendF.tmp",$j,[Text.UTF8Encoding]::new($false)); Move-Item -LiteralPath "$PendF.tmp" -Destination $PendF -Force }
+function Pend-Set([string]$Id,[hashtable]$F){ $lk=Pend-Lock
+  try{ $M=Pend-Read; foreach($e in $M.entries){ if($e.id -eq $Id){ foreach($k in $F.Keys){ $e[$k]=$F[$k] }; if($F.ContainsKey('status')){ $e.statusAt=Iso (Get-Date) } } }; Pend-Write $M }finally{ Pend-Unlock $lk } }
+function Pend-Upsert([hashtable]$New){ $lk=Pend-Lock
+  try{ $M=Pend-Read; $found=$false; $list=@()
+    foreach($e in $M.entries){ if($e.id -eq $New.id){ foreach($k in $New.Keys){ if($k -eq 'localFiles' -and @($New[$k]).Count -eq 0 -and @($e[$k]).Count){ continue }; $e[$k]=$New[$k] }; if($New.ContainsKey('status')){ $e.statusAt=Iso (Get-Date) }; $found=$true }; $list+=,$e }
+    if(-not $found){ $list+=,$New }
+    $M.entries=$list; Pend-Write $M }finally{ Pend-Unlock $lk } }
+function Pend-Entry($S,$sh,$meta,[string]$reason){
+  $eps=@(@($sh.episodes) | % { [int]$_.ep })
+  $ti=$(if($sh.title){$sh.title}else{@(@($sh.episodes) | ? { $_.title } | select -First 1).title})
+  return @{ id="$($S.batch)-s$($sh.index)"; batch=[string]$S.batch; initiator=$(if($S.initiator){[string]$S.initiator}else{'IT Lead'}); show=[int]$sh.index; title=[string]$ti; url=[string]$sh.url
+    programmeId=[string]$meta.progId; mainCat=[string]$meta.category; kind=$(if($meta.kind){[string]$meta.kind}else{'unknown'}); prodYear=$(if($meta.year){[string]$meta.year}else{$null})
+    episodes=$eps; localPath=$RealOut; localFiles=@(); createdAt=(Iso (Get-Date)); reason=$reason; status='downloading'; statusAt=(Iso (Get-Date)); message='saved locally while the NAS is offline' } }
+function Pend-AddShows($S,$metas){ foreach($sh in @($S.shows)){ $m=@($metas | ? { $_.index -eq $sh.index }) | select -First 1; Pend-Upsert (Pend-Entry $S $sh $m 'nas-offline-at-start') } }
+function Pend-LocalFiles([string]$LocalPath,[string]$Title,[datetime]$Since){   # local files of one show: name contains the title, written since $Since
+  $res=@(); if(-not $Title -or -not (Test-Path -LiteralPath $LocalPath -PathType Container)){ return $res }
+  $base=[IO.Path]::GetFullPath($LocalPath).TrimEnd('\'); $t2=ShowFolderName $Title
+  foreach($f in @(Get-ChildItem -LiteralPath $base -Recurse -File -Force -ErrorAction SilentlyContinue)){
+    if($PendSkipExt -contains $f.Extension.ToLower()){ continue }
+    if($f.LastWriteTime -lt $Since){ continue }
+    if($f.Name.IndexOf($Title,[StringComparison]::OrdinalIgnoreCase) -lt 0 -and (-not $t2 -or $f.Name.IndexOf($t2,[StringComparison]::OrdinalIgnoreCase) -lt 0)){ continue }
+    $res+=@{rel=$f.FullName.Substring($base.Length).TrimStart('\');bytes=[int64]$f.Length} }
+  return $res }
+function Pend-FinishBatch($S){   # wrap-up of a local-only batch: record what is on the laptop, set every show pending
+  if($S.dryRun){ L "DRY: would record the batch in the pending-filing manifest"; return }
+  foreach($sh in @($S.shows)){
+    $id="$($S.batch)-s$($sh.index)"
+    $ti=$(if($sh.title){$sh.title}else{@(@($sh.episodes) | ? { $_.title } | select -First 1).title})
+    $starts=@(@($sh.episodes) | ? { $_.startedAt } | % { PD $_.startedAt } | sort)
+    $since=$(if($starts.Count){ $starts[0].AddMinutes(-5) }else{ (PD $S.createdAt).AddMinutes(-5) })
+    $files=@(Pend-LocalFiles $RealOut ([string]$ti) $since)
+    $ex=$null; try{ $ex=@((Pend-Read).entries | ? { $_.id -eq $id }) | select -First 1 }catch{}
+    $upd=@{id=$id;status='pending';localFiles=$files;message=("saved locally ($(@($files).Count) file(s)); filing runs when the laptop is home (task '$PendTask')");finishedAt=(Iso (Get-Date))}
+    if($ex){ Pend-Upsert $upd } else { $mt=Get-ProgrammeMeta ([string]$sh.url); $en=Pend-Entry $S $sh $mt 'nas-offline-at-wrapup'; foreach($k in $upd.Keys){ $en[$k]=$upd[$k] }; Pend-Upsert $en }
+    L "pending filing recorded: show $($sh.index) $ti : $(@($files).Count) local file(s) ($id)"
+    foreach($e in @($sh.episodes | ? { $_.result -eq 'done' -and -not ($_.nas -and $_.nas.found) })){ $e.nas=@{found=$false;pendingFiling=$true} }
+    $sh.filing=@{result='saved locally, filing pending (NAS offline)';detail=$upd.message} } }
+function PL($m){ $line=("{0}  {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'),$m); try{ Add-Content -LiteralPath $PendLog -Value $line -Encoding utf8 }catch{}; Write-Host $line }
+function Pend-Mirror{   # copy the manifest (and, once per local-only batch, its final status.json) to the share the Mac mini watcher reads
+  try{ if(-not (NasUp)){ return }; if(-not (Test-Path -LiteralPath $Share)){ return }
+    if(Test-Path -LiteralPath $PendF){ [IO.File]::WriteAllBytes($Share+'\'+$Pre+'pending.json',[IO.File]::ReadAllBytes($PendF)) }
+  }catch{ PL "mirror failed: $($_.Exception.Message)" } }
+function File-PendingEntry($e){
+  $id=[string]$e.id; $ti=[string]$e.title; $sf=ShowFolderName $ti
+  PL "== $id : $ti (kind $($e.kind), year $($e.prodYear), $(@($e.localFiles).Count) recorded file(s), status $($e.status))"
+  if($ScratchRoot -and -not ([string]$e.localPath).StartsWith($ScratchRoot,[StringComparison]::OrdinalIgnoreCase)){ PL "test mode: local path $($e.localPath) is outside $ScratchRoot, skipped"; return }
+  if(-not $sf){ if(-not $DryRun){ Pend-Set $id @{status='warning';message='no show title in the manifest; nothing filed'} }; PL 'no show title: warning'; return }
+  $dst=Join-Path $RealNas $sf
+  # files not recorded yet (batch stopped before its wrap-up): look them up by title
+  if($e.status -eq 'downloading' -or -not @($e.localFiles).Count){ $lf=@(Pend-LocalFiles ([string]$e.localPath) $ti ((PD $e.createdAt).AddMinutes(-5))); if($lf.Count){ $e.localFiles=$lf; if(-not $DryRun){ Pend-Set $id @{localFiles=$lf} }; PL "found $($lf.Count) local file(s) by title" } }
+  if(-not @($e.localFiles).Count -and -not (Test-Path -LiteralPath $dst -PathType Container)){ if(-not $DryRun){ Pend-Set $id @{status='warning';message="no files found on the laptop or in $dst"} }; PL 'nothing found: warning'; return }
+  # category / year
+  if($e.kind -notin 'drama','show' -or ($e.kind -eq 'drama' -and -not $e.prodYear)){
+    $mt=Get-ProgrammeMeta ([string]$e.url)
+    if(-not $mt.ok){ PL "category check failed ($($mt.why)); will retry on the next run"; return }
+    $e.kind=[string]$mt.kind; $e.mainCat=[string]$mt.category; $e.prodYear=$(if($mt.year){[string]$mt.year}else{$null})
+    if(-not $DryRun){ Pend-Set $id @{kind=$e.kind;mainCat=$e.mainCat;prodYear=$e.prodYear} } }
+  if($e.kind -notin 'drama','show'){ if(-not $DryRun){ Pend-Set $id @{status='warning';message="category unclear [$($e.mainCat)]; files left on the laptop"} }; PL 'category unclear: warning'; return }
+  if($e.kind -eq 'drama' -and -not $e.prodYear){ if(-not $DryRun){ Pend-Set $id @{status='warning';message='drama but the year is unclear; files left on the laptop'} }; PL 'year unclear: warning'; return }
+  # 1. TVSeries duplicate check (dramas)
+  if($e.kind -eq 'drama' -and -not $Force){
+    $dup=Test-DramaOnTvSeries @(,@([string]$e.url,((@($e.episodes)) -join ','),$ti))
+    foreach($ln in $dup.lines){ PL $ln }
+    if($dup.offline){ PL 'NAS went offline during the check; retry on the next run'; return }
+    if($dup.code -eq 3){ if(-not $DryRun){ $msg=("ALREADY IN TVSERIES, not filed (nothing merged or overwritten). "+((@($dup.lines) | select -Skip 1) -join ' | ')+" Files stay on the laptop in "+$e.localPath+". To file anyway when Angus says go ahead: HKTV-Batch.ps1 -FilePending -PendingId "+$id+" -Force"); Pend-Set $id @{status='held-duplicate';message=$msg} }; PL 'held: already on TVSeries'; return }
+    if($dup.block){ PL 'duplicate check could not run; retry on the next run'; return } }
+  # 2. copy to DRM MPD\<show>, verify, then (only then) remove the local copy
+  if($DryRun){ foreach($f in @($e.localFiles)){ PL "DRY: would copy $($e.localPath)\$($f.rel) -> $dst\$($f.rel), verify size, then remove the local copy" }; PL "DRY: then $(if($e.kind -eq 'drama'){'rename 01.mp4 ... and file into TVSeries\'+$e.prodYear+'\'}else{'leave in DRM MPD\'})$sf"; return }
+  $bad=@(); $retry=$false
+  if(-not (Test-Path -LiteralPath $dst -PathType Container)){ New-Item -ItemType Directory -Path $dst -Force | Out-Null }
+  foreach($f in @($e.localFiles)){
+    $src=Join-Path $e.localPath $f.rel; $tg=Join-Path $dst $f.rel
+    try{
+      if(Test-Path -LiteralPath $src -PathType Leaf){
+        $len=[int64](Get-Item -LiteralPath $src).Length; $verified=$false
+        if(Test-Path -LiteralPath $tg){ if([int64](Get-Item -LiteralPath $tg).Length -eq $len){ PL "already on the NAS with the same size: $($f.rel)"; $verified=$true } else { $bad+="target exists with a different size, NOT overwritten: $tg" } }
+        else {
+          $td=Split-Path $tg -Parent; if(-not (Test-Path -LiteralPath $td)){ New-Item -ItemType Directory -Path $td -Force | Out-Null }
+          $tmp=$tg+'.hktv-tmp'
+          Copy-Item -LiteralPath $src -Destination $tmp -Force -ErrorAction Stop
+          if([int64](Get-Item -LiteralPath $tmp).Length -ne $len){ throw "size mismatch after copy: $($f.rel)" }
+          Rename-Item -LiteralPath $tmp -NewName (Split-Path $tg -Leaf) -ErrorAction Stop
+          if(-not (Test-Path -LiteralPath $tg) -or [int64](Get-Item -LiteralPath $tg).Length -ne $len){ throw "target missing or wrong size after rename: $($f.rel)" }
+          PL "copied and size-verified ($len bytes): $($f.rel)"; $verified=$true }
+        if($verified){ Remove-Item -LiteralPath $src -Force -ErrorAction Stop; PL "removed local copy (verified copy on the NAS): $($f.rel)" }
+      } else {
+        if((Test-Path -LiteralPath $tg) -and [int64](Get-Item -LiteralPath $tg).Length -eq [int64]$f.bytes){ PL "already on the NAS (no local copy left): $($f.rel)" }
+        else { $bad+="missing: not on the laptop and not on the NAS with the recorded size: $($f.rel)" } }
+    }catch{ $retry=$true; PL "ERROR $($f.rel): $($_.Exception.Message)" } }
+  if($bad.Count){ Pend-Set $id @{status='warning';message=("NOT filed: "+(($bad | select -First 5) -join '; '))}; PL ("warning: "+($bad -join '; ')); return }
+  if($retry){ PL 'some files could not be copied; will retry on the next run'; return }
+  # 3. rename + TVSeries filing (dramas) / leave shows in DRM MPD
+  if($e.kind -eq 'show'){ Pend-Set $id @{status='filed';message="non-drama: files are in $dst"}; PL "filed: non-drama stays in $dst"; return }
+  $mx=0; foreach($n in @($e.episodes)){ $mx=[math]::Max($mx,[int]$n) }
+  Rename-ShowFolder $dst $false $mx { param($m) PL $m } | Out-Null
+  $mv=Move-DramaFolder $dst ([string]$e.prodYear) $false
+  switch($mv.status){
+    'moved'  { Pend-Set $id @{status='filed';message=[string]$mv.msg}; PL ("filed: "+$mv.msg) }
+    'exists' { Pend-Set $id @{status='warning';message=("NOT moved, "+$mv.msg+". Episodes are renamed and sit in "+$dst)}; PL ("warning: "+$mv.msg) }
+    default  { Pend-Set $id @{status='warning';message=("NOT moved ("+$mv.status+"): "+$mv.msg+". Episodes sit in "+$dst)}; PL ("warning: "+$mv.msg) } } }
+function Invoke-FilePending{
+  $M=Pend-Read
+  if(-not @($M.entries).Count){ return 0 }                                    # empty manifest: nothing to do
+  $work=@($M.entries | ? { $_.status -in 'pending','downloading' })
+  if($PendingId){ $work=@($M.entries | ? { $_.id -eq $PendingId -and $_.status -in 'pending','downloading','held-duplicate','warning' }) }
+  if(-not (NasUp -Fresh)){ return 0 }                                         # NAS unreachable: nothing to do
+  $mx=[System.Threading.Mutex]::new($false,'Global\HKTVFilePending'); $got=$false
+  try{ $got=$mx.WaitOne(0) }catch [System.Threading.AbandonedMutexException]{ $got=$true }
+  if(-not $got){ $mx.Dispose(); return 0 }
+  try{
+    if(-not $ScratchRoot){ $S0=Load; if($S0 -and -not (Terminal $S0)){ return 0 }; if(Get-Process StreamFab64 -ErrorAction SilentlyContinue){ return 0 } }   # a batch is active / StreamFab is running
+    if(-not $ScratchRoot){   # once per local-only batch: let the Mac watcher see its final status.json
+      $S0=Load; if($S0 -and (Terminal $S0) -and $S0.localOnly -and -not $S0.dryRun -and -not (@($M.mirroredBatches) -contains $S0.batch) -and (Test-Path -LiteralPath $Share)){
+        try{ [IO.File]::WriteAllBytes($Share+'\'+$Pre+'status.json',[IO.File]::ReadAllBytes($StatF)); $lk=Pend-Lock; try{ $M2=Pend-Read; $M2.mirroredBatches=@(@($M2.mirroredBatches)+@([string]$S0.batch)); Pend-Write $M2 }finally{ Pend-Unlock $lk }; PL "mirrored final status of batch $($S0.batch) to the share" }catch{ PL "status mirror failed: $($_.Exception.Message)" } } }
+    if($work.Count){ PL "=== file pending: $($work.Count) entr$(if($work.Count -eq 1){'y'}else{'ies'})$(if($DryRun){' (DRY RUN)'})$(if($ScratchRoot){' (TEST, scratch root '+$ScratchRoot+')'})"
+      foreach($w in $work){ try{ File-PendingEntry $w }catch{ PL "ERROR entry $($w.id): $($_.Exception.Message)" } } }
+    if(-not $DryRun){ $lk=Pend-Lock; try{ $M3=Pend-Read; $M3.entries=@($M3.entries | ? { -not ($_.status -eq 'filed' -and $_.statusAt -and (PD $_.statusAt) -lt (Get-Date).AddDays(-3)) }); Pend-Write $M3 }finally{ Pend-Unlock $lk } }   # drop filed records after 3 days
+    Pend-Mirror
+  } finally { $mx.ReleaseMutex(); $mx.Dispose() }
+  return 0 }
 function Tick($S){
   SkipUpdater $S
   foreach($d in @(AllEps $S | ? { $_.result -eq 'done' -and -not $_.nas.found })){ NasCheck $S $d }
@@ -381,6 +555,7 @@ function RenameBatchShows($S){
 # Anything unclear (page unreadable, category/year missing or ambiguous, year folder missing, the chosen target already there)
 # -> nothing is moved; a 'drama_filing_warning' goes to runner.log and status.json errors, which the Mac mini watcher alerts to the batch's initiator.
 $TvRoot='\\HuiNAS\TVSeries'
+if($ScratchRoot){ $TvRoot="$ScratchRoot\TVSeries" }   # test mode only
 function Get-ProgrammeMeta([string]$Url){
   $r=@{ok=$false;why='';kind='unknown';category='';year=$null;years=@();name='';eps=$null;url=$Url}
   try{
@@ -391,7 +566,8 @@ function Get-ProgrammeMeta([string]$Url){
     if(-not $mm.Success){ $r.why='no page data (__NEXT_DATA__) on the programme page'; return $r }
     $d=($mm.Groups[1].Value | ConvertFrom-Json -Depth 50).props.pageProps.programmeData.details
     if(-not $d){ $r.why='programme details missing in the page data'; return $r }
-    $r.name=[string]$d.name_tc; $r.eps=$d.num_of_episodes
+    $r.name=[string]$d.name_tc; $r.nameEn=[string]$d.name_en; $r.eps=$d.num_of_episodes
+    $r.progId=[string]$d.programme_id; if(-not $r.progId -and $u -match '/programme/[^/?#]+/([^/?#]+)'){ $r.progId=$matches[1] }
     $tags=@($d.tags)
     $cats=@($tags | ? { $_.type -eq 'main_cat' })
     $r.category=(($cats | % { $_.name_tc + '/' + $_.name_en }) -join ', ')
@@ -421,6 +597,64 @@ function Get-NasTitleFolders([string]$Title){   # folders named exactly <title> 
     $res.ok=$true; $res.hits=$hits
   }catch{ $res.why=$_.Exception.Message }
   return $res }
+# ---------- drama already on TVSeries? checked at -Start (Angus 13 Dec 2026 6:11 PM PT) ----------
+# Before a new batch is created (before status.json is written, the runner task is enabled, or StreamFab is opened), -Start reads each
+# requested programme's myTV SUPER page. A drama (main_cat 劇集/Drama) is looked up in every folder under \\HuiNAS\TVSeries (all year folders,
+# and the non-year folders at the top, two levels down; #recycle/@eaDir skipped), the same places drama filing's Get-NasTitleFolders looks:
+# a folder named exactly <title> or "<title> <YYYY>". Titles tried: the page's Chinese title (name_tc), its English title (name_en), and the -Title / list title.
+# Any match -> the batch is NOT started: "ALREADY IN TVSERIES" lines (each path, its .mp4 count, the requested episode count) are printed and
+# written to runner.log, exit code 3. -Force skips this check (only when Angus says go ahead, e.g. a different version or missing episodes).
+# If TVSeries cannot be read, or a programme page/category cannot be read, the batch is NOT started either (exit code 4).
+# Programmes that are not dramas are not checked. -CheckOnly runs just this check (also while another batch is active) and never starts anything:
+# exit 0 = would start, 3 = already in TVSeries, 4 = could not check.
+# -TvRootOverride <folder> is for testing the "NAS unreachable" path only.
+# Rollback: copy HKTV-Batch.ps1.bak-20261213-dupcheck over HKTV-Batch.ps1.
+function Test-DramaOnTvSeries($defs){
+  $root=$(if($TvRootOverride){$TvRootOverride}else{$TvRoot})
+  $out=[ordered]@{block=$false;code=0;offline=$false;metas=[Collections.Generic.List[object]]::new();lines=[Collections.Generic.List[string]]::new()}
+  $nasUpNow=NasUp   # NAS unreachable = not a failure: the duplicate check is skipped (Angus 13 Dec 2026 6:41 PM PT)
+  $norm={ param($x) ([string]$x).Normalize([Text.NormalizationForm]::FormKC).Trim() }
+  $k=0
+  foreach($d in $defs){
+    $k++; $u=[string]$d[0]; $given=ShowFolderName $d[2]; $req=@(ParseEps ([string]$d[1])).Count
+    $meta=Get-ProgrammeMeta $u
+    if(-not $meta.ok){ $out.lines.Add("TVSERIES CHECK FAILED: show $k ($u): could not read the myTV SUPER programme page ($($meta.why)), so it is not known whether this is a drama. Batch NOT started."); $out.block=$true; if($out.code -ne 3){ $out.code=4 }; continue }
+    $tc=ShowFolderName $meta.name; $label=$(if($tc){$tc}elseif($given){$given}else{$u})
+    $out.metas.Add(@{index=$k;url=$meta.url;kind=$meta.kind;category=$meta.category;year=$meta.year;progId=$meta.progId;name=$meta.name})
+    if($meta.kind -eq 'show'){ $out.lines.Add("TVSeries check: show $k $label is not a drama (myTV SUPER category [$($meta.category)]); not checked."); continue }
+    if($meta.kind -ne 'drama'){ $out.lines.Add("TVSERIES CHECK FAILED: show $k ${label}: category unclear ($($meta.why) [$($meta.category)]), so it is not known whether this is a drama. Batch NOT started."); $out.block=$true; if($out.code -ne 3){ $out.code=4 }; continue }
+    $names=@(); foreach($n in @($tc,(ShowFolderName $meta.nameEn),$given)){ if($n -and -not (@($names | % { & $norm $_ }) -contains (& $norm $n))){ $names+=$n } }
+    if(-not $names.Count){ $out.lines.Add("TVSERIES CHECK FAILED: show $k ($u): drama, but no title found to look up. Batch NOT started."); $out.block=$true; if($out.code -ne 3){ $out.code=4 }; continue }
+    if(-not $nasUpNow){ $out.offline=$true; $out.lines.Add("NAS OFFLINE - duplicate check skipped, saving locally: show $k $label is a drama (year $($meta.year)); $root is not reachable, so it cannot be looked up. OK to start."); continue }
+    $hits=@(); $fail=$null
+    try{
+      if(-not (Test-Path -LiteralPath $root -PathType Container)){ throw "$root not reachable" }
+      $tops=@(Get-ChildItem -LiteralPath $root -Directory -Force -ErrorAction Stop)
+      foreach($nm in $names){
+        $want=& $norm $nm; $rx='^'+[regex]::Escape($want)+' (19|20)\d{2}$'
+        foreach($top in $tops){
+          if($top.Name -in '#recycle','@eaDir'){ continue }
+          $tn=& $norm $top.Name
+          if($tn -eq $want -or $tn -match $rx){ $hits+=$top.FullName }
+          foreach($sub in @(Get-ChildItem -LiteralPath $top.FullName -Directory -Force -ErrorAction Stop)){
+            if($sub.Name -like '*.filing-tmp'){ continue }
+            $sn=& $norm $sub.Name
+            if($sn -eq $want -or $sn -match $rx){ $hits+=$sub.FullName }
+            foreach($g in @(Get-ChildItem -LiteralPath $sub.FullName -Directory -Force -ErrorAction Stop)){
+              $gn=& $norm $g.Name
+              if($gn -eq $want -or $gn -match $rx){ $hits+=$g.FullName } } } } }
+    }catch{ $fail=$_.Exception.Message }
+    if($fail -and -not (NasUp -Fresh)){ $out.offline=$true; $out.lines.Add("NAS OFFLINE - duplicate check skipped, saving locally: show $k $label is a drama; $root became unreachable during the check ($fail). OK to start."); continue }
+    if($fail){ $out.lines.Add("TVSERIES CHECK FAILED: show $k ${label}: cannot read $root ($fail). Batch NOT started; check the NAS and try again."); $out.block=$true; if($out.code -ne 3){ $out.code=4 }; continue }
+    $hits=@($hits | select -Unique)
+    if(-not $hits.Count){ $out.lines.Add("TVSeries check: show $k $label is a drama (year $($meta.year)); not found on $root (looked for: $($names -join ' / ')). OK to start."); continue }
+    $out.block=$true; $out.code=3
+    $out.lines.Add("ALREADY IN TVSERIES: show $k $label (drama, myTV SUPER year $($meta.year), $($meta.eps) episodes on myTV SUPER) is already on $root. Batch NOT started. Tell Angus where it is and how many episodes it has, and wait for his go-ahead; only then start again with -Force.")
+    foreach($h in $hits){
+      $all=@(Get-ChildItem -LiteralPath $h -Recurse -File -Filter '*.mp4' -Force -ErrorAction SilentlyContinue)
+      $eps=@($all | ? { $_.Name -notlike '*-old-*' }); $old=$all.Count-$eps.Count
+      $out.lines.Add(("  ALREADY IN TVSERIES: {0} : {1} .mp4 episode file(s){2}; requested now: {3} episode(s)" -f $h,$eps.Count,$(if($old){" (+$old '-old-' copy/copies not counted)"}else{''}),$req)) } }
+  return $out }
 function Get-MytvTitleCount([string]$Title){   # how many myTV SUPER programmes have exactly this title (public search API the website uses)
   $res=@{ok=$false;count=0;names=@();why=''}
   try{
@@ -518,18 +752,21 @@ function FileDramaBatch($S){   # $true = finished (or nothing to do); $false = c
 function WrapUpPhase($S){
   if(-not $S.wrapUpDone){
     if($S.dryRun){ L "DRY: would quit StreamFab, unmute, set volume 30%" } else {
+      if(Get-Process StreamFab64 -ErrorAction SilentlyContinue){ try{ $pf="$Dir\protect-titles.txt"; WriteProtect $S $pf | Out-Null; $o=@(& pwsh -NoProfile -File "$Root\HKTV-ClearFailed.ps1" -LogPath $Log -ProtectTitlesFile $pf) | ? { "$_".Trim().StartsWith('{') } | select -Last 1; L ("wrap-up clear of leftover Downloading entries: " + $o); ClearDownloadedHistory }catch{ L "WARNING: wrap-up list cleanup error: $($_.Exception.Message)" } }   # listclean 13 Dec 2026: before StreamFab is quit
       $p=Get-Process StreamFab64 -ErrorAction SilentlyContinue; if($p){ Start-Sleep 10; $p | % { $_.CloseMainWindow() | Out-Null }; Start-Sleep 30; if(Get-Process StreamFab64 -ErrorAction SilentlyContinue){ Stop-Process -Name StreamFab64 -Force } ; L "StreamFab quit" }
       try{ [HKVol]::SetMute($false); [HKVol]::SetLevel($Vol); $S.audio=@{muted=[HKVol]::GetMute();level=[math]::Round([HKVol]::GetLevel(),3)}; L "unmuted, volume $($S.audio.level)" }catch{ Err $S $null 'unmute_failed' $_.Exception.Message $null } }
     $S.wrapUpDone=$true; $S.wrapUpAt=Iso (Get-Date); $S.state='WAITING_NAS'
     if(-not $S.dryRun){ try{ Start-ScheduledTask -TaskName 'HKTV move to NAS' -ErrorAction Stop; L "kicked 'HKTV move to NAS' right after StreamFab quit" }catch{ L "could not kick move task: $($_.Exception.Message)" } } }
   foreach($e in @(AllEps $S | ? { $_.result -eq 'done' })){ NasCheck $S $e }
+  $localFlow=$false; if(-not $S.dryRun){ if($S.localOnly){ $localFlow=$true } elseif(-not (NasUp)){ $localFlow=$true; $S.localOnly=$true; L "NAS OFFLINE at wrap-up - files stay on the laptop and are recorded for filing when home" } }
   $missing=@(AllEps $S | ? { $_.result -eq 'done' -and -not $_.nas.found })
-  if($missing.Count -eq 0 -or ((Get-Date)-(PD $S.wrapUpAt)).TotalMinutes -ge $NasWaitMin){
-    if($missing.Count){ Err $S $null 'nas_missing' ("not on NAS after $NasWaitMin min: " + (($missing | % { "show $(ShowNo $_) ep $($_.ep)" }) -join ', ')) $null }
+  if($localFlow -or $missing.Count -eq 0 -or ((Get-Date)-(PD $S.wrapUpAt)).TotalMinutes -ge $NasWaitMin){
+    if($missing.Count -and -not $localFlow){ Err $S $null 'nas_missing' ("not on NAS after $NasWaitMin min: " + (($missing | % { "show $(ShowNo $_) ep $($_.ep)" }) -join ', ')) $null }
     Vpn $S | Out-Null
     if($S.vpnStartedByBatch -and $S.vpn.adapterUp -and -not $S.dryRun){ $d=VpnTask $S 'Disconnect'; $S.vpnDisconnect=$d; Vpn $S | Out-Null }
     elseif($S.vpn.adapterUp){ L "FlyVPN was not started by this batch: leaving it connected" }
     $S.vpnNeedsDisconnect=[bool]($S.vpnStartedByBatch -and $S.vpn.adapterUp)
+    if($localFlow -and -not $S.pendingRecorded){ try{ Pend-FinishBatch $S }catch{ L ('pending manifest error: ' + $_.Exception.Message); Err $S $null 'pending_manifest_error' ('could not record the local-only batch in the pending-filing manifest: ' + $_.Exception.Message) $null }; $S.pendingRecorded=$true; $S.renameDone=$true; $S.dramaFilingDone=$true }   # NAS offline: no rename/filing now; -FilePending does it when home
     if(-not $S.renameDone){ try{ RenameBatchShows $S }catch{ L ('rename error: ' + $_.Exception.Message) }; $S.renameDone=$true }
     if(-not $S.dramaFilingDone){ $fd=$true; try{ $fd=FileDramaBatch $S }catch{ L ('drama filing error: ' + $_.Exception.Message); Err $S $null 'drama_filing_warning' ('drama filing error: ' + $_.Exception.Message) $null }; if($fd){ $S.dramaFilingDone=$true } else { return } }
     $S.state='DONE'; $S.doneAt=Iso (Get-Date); SyncView $S; $S.summary=@(AllShowsSummary $S); L ("LIST DONE: " + ($S.summary -join " | ") + " (FlyVPN still connected=$($S.vpnNeedsDisconnect))"); SetTask $false } }
@@ -558,29 +795,44 @@ if($ClearFailedOnly){   # manual: -ClearFailedOnly [-DryRun] [-Force]  removes (
   finally{ if($launched){ $pp=Get-Process StreamFab64 -ErrorAction SilentlyContinue; if($pp){ $pp | % { $_.CloseMainWindow() | Out-Null }; for($i=0;$i -lt 15 -and (Get-Process StreamFab64 -ErrorAction SilentlyContinue);$i++){ Start-Sleep 2 }; if(Get-Process StreamFab64 -ErrorAction SilentlyContinue){ Stop-Process -Name StreamFab64 -Force } }; L "clear-failed-only: StreamFab quit" }
     [HKVol]::SetLevel($lvl); [HKVol]::SetMute($wasMuted) }
   exit 0 }
+if($PendingList){ $M=Pend-Read; if(-not @($M.entries).Count){ "pending-filing manifest is empty ($PendF)" } else { "manifest: $PendF"; foreach($e in $M.entries){ "{0}  [{1}]  {2}  kind={3} year={4} files={5}  {6}" -f $e.id,$e.status,$e.title,$e.kind,$e.prodYear,@($e.localFiles).Count,$e.message } }; exit 0 }
+if($FilePending){ $rc=0; try{ $rc=Invoke-FilePending }catch{ PL "FILE-PENDING ERROR: $($_.Exception.Message)"; $rc=1 }; exit $rc }   # NAS-offline catch-up: scheduled task 'HKTV file pending'
 if($Status){ $S=Load; if($S){ SyncView $S; "{0}  state={1}  show {2}/{3}  current ep={4}  updated={5}  vpnStartedByBatch={6}  initiator={7}" -f $S.batch,$S.state,$(if($S.currentShow){$S.currentShow}else{1}),$(if($S.showTotal){$S.showTotal}else{1}),$S.currentEp,$S.updatedAt,$S.vpnStartedByBatch,$(if($S.initiator){$S.initiator}else{'IT Lead'})
   if($S.vpn){ "  vpn: ok=$($S.vpn.ok) country=$($S.vpn.country) adapterUp=$($S.vpn.adapterUp) ($($S.vpn.reason))" }
   $list=$(if($S.shows){$S.shows}else{@(@{index=1;title=$S.title;url=$S.showUrl;episodes=$S.episodes;state=''})})
   foreach($sh in $list){ $eps=@($sh.episodes); "  show {0}: {1}  [{2}]  {3}/{4} done, {5} on NAS  {6}" -f $sh.index,$sh.title,$sh.state,@($eps|?{$_.result -eq 'done'}).Count,$eps.Count,@($eps|?{$_.nas -and $_.nas.found}).Count,$sh.url
     $eps | % { "    ep {0}: {1} (attempts {2}) settingsOk={3} nas={4}" -f $_.ep,$_.result,$_.attempts,$_.settingsOk,($_.nas -and $_.nas.found) } }
   if($S.errors){ "errors:"; $S.errors | % { "  {0} show {1} ep {2} [{3}] {4}" -f $_.at,$_.show,$_.ep,$_.kind,$_.msg } } } else { "no batch" }; exit 0 }
-if($Start){
-  $old=Load; if($old -and -not (Terminal $old) -and -not $Force){ "A batch is active ($($old.batch), $($old.state)). Use -Stop first or -Force."; exit 1 }
+if($CheckOnly){   # TVSeries duplicate check only (Angus 13 Dec 2026 6:11 PM PT): never starts a batch, never touches status.json or StreamFab
   $defs=@()
   if($ListFile){ if(-not (Test-Path -LiteralPath $ListFile)){ "List file not found: $ListFile"; exit 1 }; try{ $defs=@(ParseListFile $ListFile) }catch{ $_.Exception.Message; exit 1 } }
   else { if(-not $ShowUrl -or -not $Episodes){ "Need -ListFile, or -ShowUrl and -Episodes"; exit 1 }; $defs=@(,@($ShowUrl,$Episodes,$Title)) }
   if($defs.Count -eq 0){ "The list is empty"; exit 1 }
+  $dup=Test-DramaOnTvSeries $defs; foreach($ln in $dup.lines){ $ln; L ("check-only: " + $ln) }
+  if($dup.block){ "CHECK ONLY: would NOT start (exit $($dup.code))."; exit $dup.code }
+  if($dup.offline -or -not (NasUp)){ "CHECK ONLY: would start (NAS OFFLINE - duplicate check skipped, saving locally)." } else { "CHECK ONLY: would start (no drama already on TVSeries)." }; exit 0 }
+if($Start){  $old=Load; if($old -and -not (Terminal $old) -and -not $Force){ "A batch is active ($($old.batch), $($old.state)). Use -Stop first or -Force."; exit 1 }
+  $defs=@()
+  if($ListFile){ if(-not (Test-Path -LiteralPath $ListFile)){ "List file not found: $ListFile"; exit 1 }; try{ $defs=@(ParseListFile $ListFile) }catch{ $_.Exception.Message; exit 1 } }
+  else { if(-not $ShowUrl -or -not $Episodes){ "Need -ListFile, or -ShowUrl and -Episodes"; exit 1 }; $defs=@(,@($ShowUrl,$Episodes,$Title)) }
+  if($defs.Count -eq 0){ "The list is empty"; exit 1 }
+  $nasOffStart=-not (NasUp -Fresh); $metas=@()
+  if(-not $Force){ $dup=Test-DramaOnTvSeries $defs; foreach($ln in $dup.lines){ $ln; L $ln }; if($dup.block){ $m="NOT STARTED: TVSeries duplicate check blocked this batch (exit $($dup.code)). Nothing was changed."; $m; L $m; exit $dup.code }; $metas=@($dup.metas); if($dup.offline){ $nasOffStart=$true } }
+  else { $m="TVSeries duplicate check skipped (-Force)"; $m; L $m }
+  if($nasOffStart){ $m="NAS OFFLINE - duplicate check skipped, saving locally"; $m; L $m   # Angus 13 Dec 2026 6:41 PM PT: start anyway; files stay on the laptop until -FilePending files them
+    if(-not $metas.Count){ $kk=0; foreach($d in $defs){ $kk++; $mt=Get-ProgrammeMeta ([string]$d[0]); $metas+=@{index=$kk;url=$mt.url;kind=$mt.kind;category=$mt.category;year=$mt.year;progId=$mt.progId;name=$mt.name} } } }
   $shows=@(); $k=0
   foreach($d in $defs){ $eps=ParseEps $d[1]; if($eps.Count -eq 0){ "No episodes in: $($d[0]) $($d[1])"; exit 1 }; $k++; $tt=$(if($d[2]){$d[2]}else{''})
     $shows += [ordered]@{index=$k;url=$d[0];title=$tt;state='pending';episodes=@($eps | % { [ordered]@{show=$k;ep=$_;url=$d[0];title=$tt;result='pending';attempts=0;startedAt=$null;finishedAt=$null;settingsOk=$null;dialogShot=$null;nas=$null} })} }
   if(-not $Name){ $Name=(Get-Date -Format 'yyyyMMdd-HHmm') }
-  $S=[ordered]@{batch=$Name;initiator=$(if($Initiator){$Initiator}else{'IT Lead'});shows=$shows;showTotal=$shows.Count;currentShow=1;showUrl=$shows[0].url;title=$shows[0].title;dryRun=[bool]$DryRun;state='NEW';currentEp=$null;createdAt=(Iso (Get-Date));lastFinish=$null;errors=@();mutedOnce=$false;wrapUpDone=$false;vpnNeedsDisconnect=$null;vpnStartedByBatch=$false;vpnStartDone=$false;
+  $S=[ordered]@{batch=$Name;initiator=$(if($Initiator){$Initiator}else{'IT Lead'});shows=$shows;showTotal=$shows.Count;currentShow=1;showUrl=$shows[0].url;title=$shows[0].title;dryRun=[bool]$DryRun;state='NEW';currentEp=$null;createdAt=(Iso (Get-Date));lastFinish=$null;errors=@();mutedOnce=$false;wrapUpDone=$false;vpnNeedsDisconnect=$null;vpnStartedByBatch=$false;vpnStartDone=$false;localOnly=$nasOffStart;nasOfflineStart=$nasOffStart;
     episodes=@($shows[0].episodes)}
   if($DryRun){ $sd="$Dir\dry"; New-Item -ItemType Directory "$sd\Temp","$sd\NAS" -Force | Out-Null; if(-not (Test-Path "$sd\StreamFab.log")){ Set-Content "$sd\StreamFab.log" '' }
     $S.sim=@{log="$sd\StreamFab.log";tmp="$sd\Temp";nas="$sd\NAS";shot=$SimShot;failLeft=$SimFail;vpnOff=[bool]$SimVpnOff;country=$SimCountry} }
   L ("=== START batch $Name : " + (($shows | % { "show $($_.index) $($_.title) $($_.url) ep " + (($_.episodes | % ep) -join ',') }) -join ' ; ') + " dryRun=$([bool]$DryRun)"); Save $S
+  if($nasOffStart -and -not $DryRun){ try{ Pend-AddShows $S $metas; L "pending-filing manifest: $(@($S.shows).Count) show(s) recorded ($PendF)" }catch{ L "WARNING: pending-filing manifest write failed: $($_.Exception.Message)" } }
   SetTask $true; try{ Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop }catch{ L "could not kick task: $($_.Exception.Message)" }
-  "Started batch $Name ($($shows.Count) show(s), $(@(AllEps $S).Count) episodes). Check: HKTV-Batch.ps1 -Status"; exit 0 }
+  "Started batch $Name ($($shows.Count) show(s), $(@(AllEps $S).Count) episodes). Check: HKTV-Batch.ps1 -Status$(if($nasOffStart){' (NAS offline: saving locally, filing pending)'})"; exit 0 }
 if($Stop){ $S=Load; SetTask $false; if($S -and -not (Terminal $S)){ $S.state='STOPPED'; $S.stoppedAt=Iso (Get-Date); L "=== STOPPED by command"
     if($WrapUp -and -not $S.dryRun){ Get-Process StreamFab64 -ErrorAction SilentlyContinue | Stop-Process -Force; [HKVol]::SetMute($false); [HKVol]::SetLevel($Vol); L "stop wrap-up: StreamFab quit, unmuted at 30%" }
     Save $S }; "Stopped. Task disabled."; exit 0 }
@@ -596,5 +848,6 @@ try{
   $S.runnerPid=$PID
   Tick $S
   Save $S
+  if($S.state -eq 'DONE' -and $S.localOnly -and -not $S.pendingKicked){ $S.pendingKicked=$true; Save $S; try{ Start-ScheduledTask -TaskName $PendTask -ErrorAction Stop; L "kicked '$PendTask'" }catch{ L "could not kick '$PendTask': $($_.Exception.Message)" } }   # no-op until the NAS is reachable
 } catch { L "TICK EXCEPTION: $($_.Exception.Message) at line $($_.InvocationInfo.ScriptLineNumber)"; try{ Err $S $S.currentEp 'runner_exception' $_.Exception.Message $null; Save $S }catch{} }
 finally { $mtx.ReleaseMutex(); $mtx.Dispose() }
