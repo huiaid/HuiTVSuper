@@ -48,11 +48,12 @@ if ($Start) {
 # Wrap-up can also run it by hand before quitting StreamFab:  pwsh -File ViuTV-Runner.ps1 -ClearFailed [-DryRun]   (-DryRun = list only)
 # Rows of this batch's episodes that are not done yet are protected. A failure is only a WARNING in runner.log; the batch carries on.
 # Only failed / leftover rows are removed; the Downloaded history and video files are never touched.
-function Clear-Leftovers([switch]$Dry, [string]$When = '') {
+# 17 Dec 2026 retryfix: -ExceptLabel = the episode being retried after a failure; its own failed row may be removed (other unfinished episodes stay protected).
+function Clear-Leftovers([switch]$Dry, [string]$When = '', [string]$ExceptLabel = '') {
   try {
     if (-not (Get-Process StreamFab64 -ErrorAction SilentlyContinue)) { L "WARNING: clear leftover entries ($When): StreamFab is not running; skipped"; return $null }
     $st = Load-State; $pf = Join-Path $Dir 'protect-titles.txt'
-    $prot = @(); if ($st) { $prot = @($st.items | Where-Object { $_.state -ne 'done' } | ForEach-Object { [string]$_.label }) }
+    $prot = @(); if ($st) { $prot = @($st.items | Where-Object { $_.state -ne 'done' -and (-not $ExceptLabel -or [string]$_.label -ne $ExceptLabel) } | ForEach-Object { [string]$_.label }) }
     [IO.File]::WriteAllLines($pf, [string[]]$prot, (New-Object Text.UTF8Encoding($true)))
     $a = @('-NoProfile', '-File', 'C:\Users\Angus Hui\Scripts\HKTV-ClearFailed.ps1', '-LogPath', $Log, '-ProtectTitlesFile', $pf); if ($Dry) { $a += '-DryRun' }
     $o = @(& pwsh @a) | Where-Object { "$_".Trim().StartsWith('{') } | Select-Object -Last 1
@@ -98,6 +99,34 @@ function Item-Result($it) {
     }
   }
   return @{ res = $res; reason = $reason }
+}
+
+# ---- 17 Dec 2026 retryfix (bug seen 17 Dec 07:07 PT, 悠長假期 ep 3, code 422) ----
+# Next-Item resets the item's startedAt before Start-Item runs, so Start-Item's own log check (Item-Result, which only reads
+# lines after startedAt) could not see the failure: the old start was still "seen" since the batch start and the result looked
+# 'active', so it logged "already in StreamFab (started earlier); not starting again" and the episode stayed 'downloading' forever.
+# Now the failure is recorded on the item (retryAfterFail) BEFORE startedAt is reset, and a retry after a failure:
+#   - is skipped as "already started" only if THIS retry attempt already started a task (since its own startedAt),
+#   - clears the failed row first (existing clear logic; the Downloaded history and video files are never touched),
+#   - then reopens the episode page for a fresh MPD key and starts it again.
+# The retry count is unchanged ($MaxTries); if the retry also fails the item is marked failed, so the watcher alerts.
+function Flag($it, [string]$n) { return ($null -ne $it -and $null -ne $it.PSObject.Properties[$n] -and [bool]$it.$n) }
+function Started-Since([datetime]$since, $it) {
+  foreach ($e in (Log-Lines-Since $since)) { if ($e.l -match 'slot_checkAndStart begin url: "([^"]+)"' -and $Matches[1] -match [string]$it.match) { return $true } }
+  return $false
+}
+# what Start-Item should do about an earlier start: 'done' / 'active' (already started, do not start again) / 'start' (go ahead)
+function Dup-Decision($it, $S) {
+  $prev = Item-Result $it
+  if ($prev.res -eq 'done') { return 'done' }
+  if (Flag $it 'retryAfterFail') {
+    $tsince = [datetimeoffset]::Parse([string]$it.startedAt).LocalDateTime.AddSeconds(-5)
+    if ((Started-Since $tsince $it) -and $prev.res -eq 'active') { return 'active' }
+    return 'start'
+  }
+  $bsince = [datetimeoffset]::Parse([string]$S.startedAt).LocalDateTime.AddSeconds(-5)
+  if ((Started-Since $bsince $it) -and $prev.res -eq 'active') { return 'active' }
+  return 'start'
 }
 
 # ---- UI helpers (same approach as the myTV SUPER starter; HKTV-Next.ps1 itself is not called) ----
@@ -310,14 +339,15 @@ function Start-Item($it) {
   Set-Variable -Name sf -Value $sf -Scope Script
   $script:startClick = Get-Date
   # never start the same episode twice: if StreamFab already has this episode active or finished since the batch start, do not queue it again
-  $bsince = [datetimeoffset]::Parse([string]$S.startedAt).LocalDateTime.AddSeconds(-5)
-  $seen = $false; $fin = $null
-  foreach ($e in (Log-Lines-Since $bsince)) {
-    if ($e.l -match 'slot_checkAndStart begin url: "([^"]+)"' -and $Matches[1] -match [string]$it.match) { $seen = $true }
+  # (17 Dec 2026 retryfix: decision moved to Dup-Decision, which treats a retry after a recorded failure differently)
+  $dup = Dup-Decision $it $S
+  if ($dup -eq 'done') { L "$($it.label) : already downloaded earlier; not starting again"; return 'already-done' }
+  if ($dup -eq 'active') { L "$($it.label) : already in StreamFab (started earlier); not starting again"; return 'already-active' }
+  if (Flag $it 'retryAfterFail') {
+    $fr = ''; if ($it.PSObject.Properties['failReason']) { $fr = [string]$it.failReason }
+    L "$($it.label) : retry after a failed attempt ($fr); clearing the failed row, then reopening the episode for a fresh key"
+    Clear-Leftovers -When "before retry of $($it.label)" -ExceptLabel ([string]$it.label) | Out-Null
   }
-  $prev = Item-Result $it
-  if ($prev.res -eq 'done') { L "$($it.label) : already downloaded earlier; not starting again"; return 'already-done' }
-  if ($seen -and $prev.res -eq 'active') { L "$($it.label) : already in StreamFab (started earlier); not starting again"; return 'already-active' }
   # leftover download dialog from an interrupted start? cancel it first
   if (DlgRoot) { L "$($it.label) : closing a leftover download dialog"; CancelDlg; Start-Sleep 2 }
   if (-not (OpenUrl ([string]$it.url))) { return 'could not open the page' }
@@ -398,9 +428,9 @@ function Next-Item {
   $r = Start-Item $nx
   if ($r -like 'SIGNIN *') { $why = $r.Substring(7); if ($why -eq 'credential missing') { $why = 'credential missing (HKTV-ViuTV not saved; Angus runs Save-ViuTV-Cred.ps1)' }
     $nx.state = 'retry'; $nx.tries = [int]$nx.tries - 1; Stop-Runner "sign-in problem on $($nx.label): $why"; return }
-  if ($r -eq 'already-done') { $nx.state = 'done'; $nx.endedAt = Iso (Get-Date); L "$($nx.label) : DONE (already downloaded)" }
-  elseif ($r -eq 'already-active') { $nx.state = 'downloading'; $nx.startedAt = Iso (Get-Date); L "$($nx.label) : downloading (already started earlier)" }
-  elseif ($r -eq 'started' -or $r -eq 'started-unconfirmed') { $nx.state = 'downloading'; L "$($nx.label) : $r" }
+  if ($r -eq 'already-done') { $nx.state = 'done'; $nx.endedAt = Iso (Get-Date); $nx | Add-Member -NotePropertyName retryAfterFail -NotePropertyValue $false -Force; L "$($nx.label) : DONE (already downloaded)" }
+  elseif ($r -eq 'already-active') { $nx | Add-Member -NotePropertyName retryAfterFail -NotePropertyValue $false -Force; $nx.state = 'downloading'; $nx.startedAt = Iso (Get-Date); L "$($nx.label) : downloading (already started earlier)" }
+  elseif ($r -eq 'started' -or $r -eq 'started-unconfirmed') { $nx | Add-Member -NotePropertyName retryAfterFail -NotePropertyValue $false -Force; $nx.state = 'downloading'; L "$($nx.label) : $r" }
   else {
     L "$($nx.label) : start failed: $r"
     if ([int]$nx.tries -lt $MaxTries) { $nx.state = 'retry' } else { $nx.state = 'failed'; $nx.reason = "start failed: $r"; $nx.endedAt = Iso (Get-Date) }
@@ -414,7 +444,7 @@ if ($cur) {
   if ($rr.res -eq 'done') { $cur.state = 'done'; $cur.endedAt = Iso (Get-Date); L "$($cur.label) : DONE"; Save-State $S; Next-Item }
   elseif ($rr.res -eq 'failed') {
     L "$($cur.label) : FAILED: $($rr.reason)"
-    if ([int]$cur.tries -lt $MaxTries) { $cur.state = 'retry'; Save-State $S; Next-Item }   # one retry with a fresh key, later (after the others) would reorder; retry now
+    if ([int]$cur.tries -lt $MaxTries) { $cur | Add-Member -NotePropertyName retryAfterFail -NotePropertyValue $true -Force; $cur | Add-Member -NotePropertyName failReason -NotePropertyValue ([string]$rr.reason) -Force; $cur.state = 'retry'; Save-State $S; Next-Item }   # 17 Dec 2026 retryfix: failure recorded before Next-Item resets startedAt   # one retry with a fresh key, later (after the others) would reorder; retry now
     else { $cur.state = 'failed'; $cur.reason = $rr.reason; $cur.endedAt = Iso (Get-Date); Save-State $S; Next-Item }
   }
   else {
