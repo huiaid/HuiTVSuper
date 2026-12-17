@@ -187,7 +187,7 @@ function ClearFailedEntries($S){
 # manifest has no pending entry, the NAS is unreachable, a batch is active or StreamFab is running) processes the manifest when the NAS is back:
 #   1. dramas: the TVSeries duplicate check. A title already on TVSeries -> status held-duplicate: nothing is merged or overwritten, files stay on the laptop, warning to the initiator.
 #   2. copy each local file to \\HuiNAS\Movies\HKTV\DRM MPD\<show title>\ (temp name, size verified, then renamed); the local copy is deleted ONLY after the size is verified; an existing target is never overwritten (warning).
-#   3. dramas: the existing rename (01.mp4 ..., _rename-log.txt) and filing into TVSeries\<prod_year>\<title> (Move-DramaFolder: copy, verify, then remove the source; never overwrites). Shows stay in DRM MPD\<show title>.
+#   3. dramas AND shows: rename to 01.mp4 ... (_rename-log.txt) unless DRM MPD\<show title> already had files before the batch (then existing names kept; Angus 16 Dec 2026 11:01 PM PT); dramas are then filed into TVSeries\<prod_year>\<title> (Move-DramaFolder: copy, verify, then remove the source; never overwrites). Shows stay in DRM MPD\<show title>.
 # Manual: -PendingList | -FilePending [-DryRun] [-PendingId <id> [-Force]]   (-Force = skip the duplicate check for that one entry, only when Angus says go ahead)
 # Test only: -ScratchRoot <folder> replaces \\HuiNAS paths (DRM MPD, TVSeries, Share, manifest) with <folder>\...; never touches real files or the real batch.
 # Rollback: copy HKTV-Batch.ps1.bak-20261213-nasoffline over HKTV-Batch.ps1 and disable the task "HKTV file pending".
@@ -280,8 +280,9 @@ function File-PendingEntry($e){
     if($dup.code -eq 3){ if(-not $DryRun){ $msg=("ALREADY IN TVSERIES, not filed (nothing merged or overwritten). "+((@($dup.lines) | select -Skip 1) -join ' | ')+" Files stay on the laptop in "+$e.localPath+". To file anyway when Angus says go ahead: HKTV-Batch.ps1 -FilePending -PendingId "+$id+" -Force"); Pend-Set $id @{status='held-duplicate';message=$msg} }; PL 'held: already on TVSeries'; return }
     if($dup.block){ PL 'duplicate check could not run; retry on the next run'; return } }
   # 2. copy to DRM MPD\<show>, verify, then (only then) remove the local copy
-  if($DryRun){ foreach($f in @($e.localFiles)){ PL "DRY: would copy $($e.localPath)\$($f.rel) -> $dst\$($f.rel), verify size, then remove the local copy" }; PL "DRY: then $(if($e.kind -eq 'drama'){'rename 01.mp4 ... and file into TVSeries\'+$e.prodYear+'\'}else{'leave in DRM MPD\'})$sf"; return }
+  if($DryRun){ foreach($f in @($e.localFiles)){ PL "DRY: would copy $($e.localPath)\$($f.rel) -> $dst\$($f.rel), verify size, then remove the local copy" }; PL "DRY: then $(if($e.kind -eq 'drama'){'rename 01.mp4 ... and file into TVSeries\'+$e.prodYear+'\'}else{'rename 01.mp4 ... and stay in DRM MPD\'}) + ' (no rename if that folder already had files before the batch)'})$sf"; return }
   $bad=@(); $retry=$false
+  if($null -eq $e.destHadFiles){ $e.destHadFiles=[bool](@(Get-ChildItem -LiteralPath $dst -File -Force -EA SilentlyContinue | ? { $_.Name -ne '_rename-log.txt' }).Count); if(-not $DryRun){ Pend-Set $id @{destHadFiles=[bool]$e.destHadFiles} } }   # numnames 16 Dec 2026: did DRM MPD\<show> already have files before this batch's files were copied?
   if(-not (Test-Path -LiteralPath $dst -PathType Container)){ New-Item -ItemType Directory -Path $dst -Force | Out-Null }
   foreach($f in @($e.localFiles)){
     $src=Join-Path $e.localPath $f.rel; $tg=Join-Path $dst $f.rel
@@ -304,10 +305,11 @@ function File-PendingEntry($e){
     }catch{ $retry=$true; PL "ERROR $($f.rel): $($_.Exception.Message)" } }
   if($bad.Count){ Pend-Set $id @{status='warning';message=("NOT filed: "+(($bad | select -First 5) -join '; '))}; PL ("warning: "+($bad -join '; ')); return }
   if($retry){ PL 'some files could not be copied; will retry on the next run'; return }
-  # 3. rename + TVSeries filing (dramas) / leave shows in DRM MPD
-  if($e.kind -eq 'show'){ Pend-Set $id @{status='filed';message="non-drama: files are in $dst"}; PL "filed: non-drama stays in $dst"; return }
+  # 3. rename to 01.mp4 ... for dramas AND shows (Angus 16 Dec 2026 11:01 PM PT; supersedes the 12 Dec 4:32 PM drama-only rename), unless DRM MPD\<show> already had files before the batch; then dramas are filed into TVSeries
   $mx=0; foreach($n in @($e.episodes)){ $mx=[math]::Max($mx,[int]$n) }
-  Rename-ShowFolder $dst $false $mx { param($m) PL $m } | Out-Null
+  if($e.destHadFiles){ PL "rename skipped: $dst already had files before this batch; existing names kept (match the folder's existing naming by hand if needed)" }
+  else { Rename-ShowFolder $dst $false $mx { param($m) PL $m } | Out-Null }
+  if($e.kind -eq 'show'){ Pend-Set $id @{status='filed';message="non-drama: files are in $dst"}; PL "filed: non-drama stays in $dst"; return }
   $mv=Move-DramaFolder $dst ([string]$e.prodYear) $false
   switch($mv.status){
     'moved'  { Pend-Set $id @{status='filed';message=[string]$mv.msg}; PL ("filed: "+$mv.msg) }
@@ -399,7 +401,8 @@ function Tick($S){
   $next.result='failed'; $S.state='NEEDS_HELP'; Err $S $next.ep 'start_failed' "start failed $MaxAttempts times (last code $($next.lastCode))" ((Get-Content $Log -Tail 12) -join $NL) }
 
 # ---------- rename episodes to 01, 02, ... (Angus 12 Dec 2026 10:13 AM PT; generalized to any drama's filename 10:21 AM PT) ----------
-# 12 Dec 2026 4:32 PM PT (Angus OK): wrap-up rename runs ONLY for dramas (myTV SUPER main_cat 劇集); non-dramas keep original names; unclear category -> skip + warning. -RenameFolder stays a manual override.
+# SUPERSEDED 16 Dec 2026 11:01 PM PT (Angus to IT Worker: "Please change name to 01,02,03,… in general"): the 12 Dec 2026 4:32 PM PT drama-only rename. Now dramas AND non-drama shows are renamed 01.mp4, 02.mp4 ... (DRM MPD\<show> for shows). -RenameFolder stays a manual override.
+# 16 Dec 2026 11:01 PM PT: if DRM MPD\<show> already had other files before the batch started ($S.destBefore snapshot taken at -Start), the rename is skipped and the existing names are kept, so the folder's existing naming can be matched by hand/bot. Files with no parsable episode number keep their name (WARNING logged). Never overwrites.
 # After a batch is done and every finished episode is verified on the NAS, episode files in each show subfolder
 # \\HuiNAS\Movies\HKTV\DRM MPD\<show title>\ become NN.<ext> (NNN if any episode number is > 99).
 # Episode number, tried in order: 第N集/話/回 (N digits or Chinese numerals), SxxEyy (yy), EP N / Ep.N / E N,
@@ -482,7 +485,7 @@ function Rename-ShowFolder([string]$Folder,[bool]$Dry,[int]$MaxEpHint=0,[scriptb
   $skip=0; $plan=@(); $okBase=@{}
   foreach($v in ($todo | sort Name)){
     $r=$info[$v.BaseName]
-    if($null -eq $r.ep){ $skip++; Say ($tag + "SKIP (" + $r.why + ") " + $v.Name); continue }
+    if($null -eq $r.ep){ $skip++; Say ($tag + "WARNING, SKIP (" + $r.why + ") " + $v.Name); continue }
     if(@($byEp[[int]$r.ep]).Count -gt 1){ $skip++; Say ($tag + "SKIP (episode " + $r.ep + " found in more than one file: " + (@($byEp[[int]$r.ep]) -join ' | ') + ") " + $v.Name); continue }
     $okBase[$v.BaseName]=[int]$r.ep
     $plan += [pscustomobject]@{ep=[int]$r.ep;old=$v.Name;new=(('{0:D'+$w+'}') -f [int]$r.ep)+$v.Extension;len=$v.Length;how=$r.how}
@@ -520,6 +523,14 @@ function Rename-ShowFolder([string]$Folder,[bool]$Dry,[int]$MaxEpHint=0,[scriptb
   return $out
 }
 
+function Save-DestBefore($S){   # numnames 16 Dec 2026: at -Start, record which files each DRM MPD\<show> folder already has (before this batch adds any)
+  $pn=Paths $S; $snap=@{}; $taken=$false
+  if(($S.dryRun -or (NasUp)) -and (Test-Path -LiteralPath $pn.nas -PathType Container)){
+    foreach($d in @(Get-ChildItem -LiteralPath $pn.nas -Directory -Force -EA SilentlyContinue)){ $snap[$d.Name]=@(Get-ChildItem -LiteralPath $d.FullName -File -Force -EA SilentlyContinue | ? { $_.Name -ne '_rename-log.txt' } | % Name) }
+    $taken=$true }
+  $S.destBefore=$snap; $S.destBeforeTaken=$taken
+  L ("rename: snapshot of existing DRM MPD show folders at start: " + $(if($taken){"$($snap.Count) folder(s)"}else{'not taken (NAS offline); wrap-up falls back to file creation times'})) }
+
 function RenameBatchShows($S){
   $pn=Paths $S; $dry=[bool]$S.dryRun
   $notDone=@(AllEps $S | ? { $_.result -ne 'done' })
@@ -532,15 +543,16 @@ function RenameBatchShows($S){
     if(-not $sf){ L "rename skipped for show $($sh.index): no show title, files are in the DRM MPD root"; continue }
     $folder=Join-Path $pn.nas $sf
     if(-not (Test-Path -LiteralPath $folder -PathType Container)){ L "rename skipped for show $($sh.index): folder not found $folder"; continue }
-    # Dramas only (Angus 12 Dec 2026 4:32 PM PT): same main_cat 劇集/Drama check as drama filing. Non-dramas keep their original StreamFab names.
-    # Category check failed or unclear -> skip the rename and log a warning. Manual -RenameFolder is not affected (explicit override).
-    $u=$(if($sh.url){$sh.url}else{$S.showUrl})
-    if(-not $u){ L "rename WARNING, show $($sh.index) $ti : no myTV SUPER url, category unknown; rename skipped, original names kept"; continue }
-    $meta=Get-ProgrammeMeta $u
-    if(-not $meta.ok){ L "rename WARNING, show $($sh.index) $ti : category check failed: $($meta.why) ($u); rename skipped, original names kept"; continue }
-    if($meta.kind -eq 'show'){ L "rename skipped for show $($sh.index) $ti : not a drama (myTV SUPER category [$($meta.category)]); original StreamFab names kept"; continue }
-    if($meta.kind -ne 'drama'){ L "rename WARNING, show $($sh.index) $ti : category unclear: $($meta.why) [$($meta.category)]; rename skipped, original names kept"; continue }
-    L "rename, show $($sh.index) $ti : drama (myTV SUPER category [$($meta.category)]), renaming episodes"
+    # Dramas AND shows (Angus 16 Dec 2026 11:01 PM PT, "Please change name to 01,02,03,… in general"); supersedes the 12 Dec 4:32 PM drama-only rename. No category check needed any more.
+    # Skip when the show folder already had other files before the batch (existing naming kept; matching it is done by the bot).
+    $pre=$null
+    if($S.destBeforeTaken -and $S.destBefore){ $pre=@(if($S.destBefore.ContainsKey($sf)){ @($S.destBefore[$sf]) | ? { $_ } }) }
+    elseif($S.destBeforeTaken){ $pre=@() }
+    else {   # batch started before this change (no snapshot): files created before the batch count as pre-existing
+      $cut=PD $S.createdAt
+      $pre=@(Get-ChildItem -LiteralPath $folder -File -Force -EA SilentlyContinue | ? { $_.Name -ne '_rename-log.txt' -and $_.CreationTime -lt $cut } | % Name) }
+    if(@($pre).Count){ $ex=((@($pre) | select -First 3) -join ' | '); L "rename skipped for show $($sh.index) $ti : $folder already had $(@($pre).Count) file(s) before this batch (e.g. $ex); existing names kept, match the folder's existing naming if needed"; continue }
+    L "rename, show $($sh.index) $ti : renaming episodes to 01, 02, ... (dramas and shows)"
     $mx=0; foreach($e in @($sh.episodes)){ $mx=[math]::Max($mx,[int]$e.ep) }
     Rename-ShowFolder $folder $dry $mx { param($m) L $m } | Out-Null
   }
@@ -830,6 +842,7 @@ if($Start){  $old=Load; if($old -and -not (Terminal $old) -and -not $Force){ "A 
   if($DryRun){ $sd="$Dir\dry"; New-Item -ItemType Directory "$sd\Temp","$sd\NAS" -Force | Out-Null; if(-not (Test-Path "$sd\StreamFab.log")){ Set-Content "$sd\StreamFab.log" '' }
     $S.sim=@{log="$sd\StreamFab.log";tmp="$sd\Temp";nas="$sd\NAS";shot=$SimShot;failLeft=$SimFail;vpnOff=[bool]$SimVpnOff;country=$SimCountry} }
   L ("=== START batch $Name : " + (($shows | % { "show $($_.index) $($_.title) $($_.url) ep " + (($_.episodes | % ep) -join ',') }) -join ' ; ') + " dryRun=$([bool]$DryRun)"); Save $S
+  try{ Save-DestBefore $S; Save $S }catch{ L "WARNING: could not snapshot existing DRM MPD show folders: $($_.Exception.Message)" }   # numnames 16 Dec 2026
   if($nasOffStart -and -not $DryRun){ try{ Pend-AddShows $S $metas; L "pending-filing manifest: $(@($S.shows).Count) show(s) recorded ($PendF)" }catch{ L "WARNING: pending-filing manifest write failed: $($_.Exception.Message)" } }
   SetTask $true; try{ Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop }catch{ L "could not kick task: $($_.Exception.Message)" }
   "Started batch $Name ($($shows.Count) show(s), $(@(AllEps $S).Count) episodes). Check: HKTV-Batch.ps1 -Status$(if($nasOffStart){' (NAS offline: saving locally, filing pending)'})"; exit 0 }
