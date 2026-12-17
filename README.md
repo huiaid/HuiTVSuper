@@ -5,6 +5,7 @@ Backup of Angus Hui's home automation scripts, staged 12 Dec 2026 (PT), so they 
 It holds:
 
 - the myTV SUPER / StreamFab batch download scripts on the **Angus-SWIFT** laptop,
+- the ViuTV / StreamFab scripts on the **Angus-SWIFT** laptop and the separate **ViuTV watcher** on the **Mac mini** (added 16 Dec 2026),
 - the **Gemma StreamFab watcher** on the **Mac mini**,
 - other IT scripts on the Mac mini (Yahoo mail pull, local Gemma jobs, remote-access checks, captcha helpers, WhatsApp watcher/health, HuiVM weekly sync, Tesla OAuth callback),
 - the Windows scheduled-task definitions used by the batch, exported as XML.
@@ -28,6 +29,7 @@ swift/HKTV-Batch/           example -ListFile inputs (batch lists)
 swift/ProgramData-HKTV/     FlyVPN helper and its one-time admin setup (C:\ProgramData\HKTV)
 windows-tasks/              scheduled tasks on Angus-SWIFT, exported as XML (UTF-16, as schtasks writes them)
 mac-mini/streamfab-watch/   Gemma StreamFab watcher (/Users/process/Projects/streamfab-watch)
+mac-mini/viutv-watch/       separate ViuTV watcher (/Users/process/Projects/viutv-watch)
 mac-mini/launchd/           launchd plists (~/Library/LaunchAgents)
 mac-mini/yahoo-mail/        Yahoo IMAP pull and Messages pull
 mac-mini/local-ai/          local Gemma/Ollama jobs: mail triage, receipt scan, remote-access checks, WhatsApp shadow
@@ -77,6 +79,47 @@ Run on SWIFT in pwsh: `& 'C:\Users\Angus Hui\Scripts\HKTV-Batch.ps1' <switch>`
 | `-RenameFolder <show folder>` | Manual rename of one show folder to 01.mp4, 02.mp4… regardless of category. Add `-DryRun` to only show the plan. Refuses the DRM MPD root. |
 | `-FileDrama <folder> [-ShowUrl <page> \| -Year yyyy]` | Manual drama filing of one folder directly under DRM MPD. |
 | `-Force`, `-SimShot`, `-SimFail`, `-SimVpnOff`, `-SimCountry` | Test/simulation switches. |
+
+## ViuTV / StreamFab batch (added 16 Dec 2026)
+
+Skill: **viutv-streamfab-batch**. Full detail: runbook `/home/box/agent-data/household/streamfab-batch-handover.md` on the box (sections "ViuTV dramas and shows", "ViuTV watcher", "ViuTV one-at-a-time runner", "viu.tv sign-in", "Reusable ViuTV recipe and filing script").
+
+Requests start with "ViuTV <drama or show name> [episodes]", a viu.tv link, or a folder screenshot plus a ViuTV request. HKTV-Batch.ps1 and HKTV-Next.ps1 are myTV SUPER only; don't use them for ViuTV.
+
+| File | What it does |
+|---|---|
+| `swift/ViuTV-Runner.ps1` | One-at-a-time runner. Scheduled task "ViuTV runner" calls `-Tick` every 2 min while a runner batch is active. `-Start -Name <batch> -Initiator "IT Lead" -ListFile <list> [-Dest <folder>]`, `-Status`, `-Stop`, `-SignIn`. State and log: `C:\Users\Angus Hui\Scripts\ViuTV-Runner\`. |
+| `swift/ViuTV-Batch-Register.ps1` | Registers (`-Name -Initiator -Items [-Dest] [-StartedAt]`), shows (`-Show`) or clears (`-Clear`) a batch for the watcher. |
+| `swift/ViuTV-Status.ps1` | Scheduled task "ViuTV status" (every 4 min while a batch is registered). Reads StreamFab.log and the runner state, writes `ViuTV-Batch\ViuTV-batch-status.json`, mirrored to `\\HuiNAS\Backup\TMP\`. |
+| `swift/Save-ViuTV-Cred.ps1` | Angus runs it himself; it asks for the viu.tv login and stores it in Windows Credential Manager as `HKTV-ViuTV`. No login is stored in this repository. |
+| `swift/ViuTV-File.ps1` | Files one finished download into its destination under a new name (see below). |
+| `mac-mini/viutv-watch/` | Separate Mac mini ViuTV watcher (`viutv_watch.py`, `watchctl.sh`, `README.md`), plain rules, every 4 min from `mac-mini/launchd/com.huicapital.viutv-watch.plist`. Alerts the bot that started the batch. Built-in fallback webhook URL redacted, like the myTV SUPER watcher. |
+
+### Recipe
+1. Resolve the request: search viu.tv for the name; if more than one programme matches, ask Angus to pick. All aired episodes unless he names some.
+2. Destination: a folder screenshot from Angus sets the destination (X: = `\\192.168.1.88\SpecialTVShows`). Otherwise dramas go to `Z:\<prod_year>\<title>\NN.mp4` and shows to `Y:\HKTV\DRM MPD\<show>\`. Skip episodes already there. For a drama, check TVSeries first.
+3. `HKTV-Batch.ps1 -Status`: one batch at a time. Mute all audio. Connect FlyVPN to a Hong Kong server unless the public IP is already HK, and note that this batch connected it. Launch StreamFab; "Skip this version" on the Updater; clear only failed entries, never the Downloaded history.
+4. Write the list file (one episode per line: `<label> ;; <url> ;; <match regex> ;; <episode number to pick, optional>`), register the batch with `ViuTV-Batch-Register.ps1`, start `ViuTV-Runner.ps1 -Start`, turn the ViuTV watcher on (`~/Projects/viutv-watch/watchctl.sh on` on the Mac mini), then end the run.
+5. Wrap-up, only after the watcher's DONE or problem alert, in one run: file with `ViuTV-File.ps1`, quit StreamFab and confirm no `StreamFab*` process is left, unmute to 30%, disconnect FlyVPN only if this batch connected it, `-Clear` the registered batch, `ViuTV-Runner.ps1 -Stop`, disable tasks "ViuTV runner" and "ViuTV status", delete per-batch temp files only.
+
+### One episode at a time
+ViuTV downloads run ONE episode at a time, each with a fresh MPD key taken right before that download, because queued ViuTV keys expire (Angus 16 Dec 2026 1:17 PM PT). The runner opens the page, waits for the orange MPD button, sets the highest resolution, every audio track and every subtitle track, starts the download, and starts the next episode only after the current one ends. A failed episode is retried once with a fresh key.
+
+### Sign-in
+The runner may sign in to viu.tv automatically with the saved login in Windows Credential Manager, target `HKTV-ViuTV`, just like myTV SUPER (Angus 16 Dec 2026 1:58 PM PT). It stops and reports on any code, captcha or unknown screen, and never signs out.
+
+### ViuTV-File.ps1
+```
+pwsh -NoProfile -File "C:\Users\Angus Hui\Scripts\ViuTV-File.ps1" -Source "<finished .mp4>" -DestDir "<folder>" -NewName "<name>.mp4"
+```
+Copies the file to `<name>.mp4.partial`, checks the byte count, refuses to overwrite (if the name exists it reports it and skips, exit 3), renames the verified copy, checks again, and removes the source only after that. Exit codes: 0 filed, 3 name exists, 4 bad input, 5 copy/verify failed (source kept). Look for sources in `Documents\StreamFab\StreamFab\Output\DRM MPD` and in `Y:\HKTV\DRM MPD`, where the "HKTV move to NAS" task may already have moved them.
+
+### Rules from 16 Dec 2026
+- Rename to the destination folder's existing naming convention when Angus gives a non-empty folder (e.g. `TVBOXNOW ViuTV Chill Club EP287.mp4`). An empty folder keeps the default naming.
+- A folder screenshot from Angus sets the destination. Skip episodes already there, never overwrite, verify sizes before removing local copies.
+- Runs are unmonitored: queue nothing by hand, don't poll downloads; the watcher alerts the bot that started the batch, then filing, renaming and wrap-up happen in one run.
+- StreamFab auto-start at power-up is off (HKCU Run value "YouTubeToMP3" removed).
+- StreamFab is quit as soon as downloads are done, and after any failed or stopped run; confirm with `Get-Process StreamFab*`.
 
 ## Mac mini: Gemma StreamFab watcher
 

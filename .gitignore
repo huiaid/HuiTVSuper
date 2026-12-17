@@ -20,6 +20,7 @@ shots/
 tokens.json
 client_secret*.json
 *credential*
+!swift/Save-ViuTV-Cred.ps1
 !swift/Save-MyTVSuper-Cred.ps1
 
 # backups
