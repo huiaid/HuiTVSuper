@@ -62,6 +62,10 @@ mac-mini/tesla/             Tesla Fleet API OAuth callback helper
 | `HKTV-Batch-README.md` | Original batch notes from 10 Dec 2026 (partly out of date; the current rules are below). |
 | `HKTV-list.txt`, `HKTV-Batch/peak-tvb94-list*.txt` | Example batch list files. |
 | `HKTV-Queue.txt`, `HKTV-State.txt` | Leftover state files of the early HKTV-Watch.ps1. |
+| `HKTV-DownloadedList.ps1` | Read-only inventory of StreamFab's Downloaded tab (13 Dec 2026). Does not delete history. |
+| `HKTV-Batch/register-filepending-task.ps1` | Registers the HKTV file pending task that files batches saved locally while the NAS was offline (13 Dec 2026). |
+| `HKTV-Batch/file-zhouxing-20261216-2148.ps1` | One-off wrap-up that filed the 一周星星 batch of 16 Dec 2026 into SpecialTVShows. |
+| `ViuTV-Daily-Audio.ps1`, `ViuTV-Daily-Q.ps1`, `ViuTV-Daily-S.ps1`, `ViuTV-Daily-Start.ps1`, `ViuTV-Daily-VPN.ps1` | One-off helpers from the 18 Dec 2026 ViuTV daily retry (mute/check audio, status, start, VPN check). |
 
 ### HKTV-Batch.ps1 switches
 

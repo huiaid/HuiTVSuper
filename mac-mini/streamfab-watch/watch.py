@@ -58,6 +58,20 @@ def share_dir(try_mount=True):
         return share_dir(False)
     return None
 
+def check_pending(st, sdir):
+    """NAS-offline catch-up (13 Dec 2026): HKTV-Batch.ps1 -FilePending mirrors its manifest to HKTV-batch-pending.json. One alert per entry outcome:
+    filed -> DONE; held-duplicate / warning -> ALERT (never silent). Pending/downloading entries are not alarms (files simply wait for the NAS)."""
+    pend = load_json(os.path.join(sdir, PREFIX + "pending.json"), None)
+    if not pend: return
+    for en in pend.get("entries") or []:
+        stt = en.get("status")
+        if stt not in ("filed", "held-duplicate", "warning"): continue
+        fake = {"batch": en.get("batch"), "initiator": en.get("initiator") or "IT Lead"}
+        key = f"pend:{en.get('id')}:{stt}:{en.get('statusAt')}"
+        lvl = "DONE" if stt == "filed" else "ALERT"
+        kind = {"filed": "pending_filed", "held-duplicate": "pending_held_duplicate", "warning": "pending_warning"}[stt]
+        alert(st, key, lvl, fake, None, f"NAS-offline batch {en.get('title')} ({en.get('id')}): {stt}: {en.get('message')}", "", None, kind, show=en.get("show"))
+
 def all_eps(status):
     """Every episode of every show (multi-show lists keep them under status['shows'])."""
     if status.get("shows"):
@@ -244,6 +258,8 @@ def run():
                   "Mac mini cannot reach \\\\HuiNAS\\Backup\\TMP (status share) for 3 runs", "", None, "share_unreachable")
         save_state(st); push_pending(); return
     st["share_fail"] = 0
+    try: check_pending(st, sdir)
+    except Exception as ex: log(f"check_pending error: {ex!r}")
     status = load_json(os.path.join(sdir, PREFIX + "status.json"), None)
     if not status:
         log("no status file"); save_state(st); return
@@ -274,7 +290,7 @@ def run():
     # 3. file not on NAS 30 min after finishing
     for e in all_eps(status):
         fin = parse_t(e.get("finishedAt"))
-        if e.get("result") == "done" and fin and now() - fin > timedelta(minutes=NAS_LATE_MIN) and not (e.get("nas") or {}).get("found"):
+        if e.get("result") == "done" and fin and now() - fin > timedelta(minutes=NAS_LATE_MIN) and not (e.get("nas") or {}).get("found") and not status.get("localOnly") and not (e.get("nas") or {}).get("pendingFiling"):   # local-only batch (NAS offline, 13 Dec 2026): files wait on the laptop, not an alarm
             alert(st, f"nas:{b}:s{e.get('show', 1)}:{e['ep']}", "ALERT", status, e["ep"], f"show {e.get('show', 1)} ep {e['ep']} finished {fin.strftime('%H:%M %Z')} but is not on \\\\HuiNAS\\Movies\\HKTV\\DRM MPD yet", "", None, "nas_missing", show=e.get("show", 1))
     # 4. Gemma reads new dialog screenshots
     check_shots(st, status, sdir)
@@ -290,9 +306,10 @@ def run():
         for sh in shows:
             se = sh.get("episodes") or []
             d = sum(1 for e in se if e.get("result") == "done"); n = sum(1 for e in se if (e.get("nas") or {}).get("found"))
-            bad = [str(e["ep"]) for e in se if e.get("result") != "done" or e.get("settingsOk") is False or not (e.get("nas") or {}).get("found")]
+            bad = [str(e["ep"]) for e in se if e.get("result") != "done" or e.get("settingsOk") is False or (not (e.get("nas") or {}).get("found") and not (e.get("nas") or {}).get("pendingFiling"))]
+            loc = sum(1 for e in se if (e.get("nas") or {}).get("pendingFiling"))
             fl = sh.get("filing") or {}
-            parts.append(f"show {sh.get('index')} {sh.get('title') or ''}: {d}/{len(se)} episodes done, {n}/{len(se)} on NAS" + (f" (check ep {', '.join(bad)})" if bad else "") + (f" [filing: {fl.get('result')}]" if fl.get("result") else ""))
+            parts.append(f"show {sh.get('index')} {sh.get('title') or ''}: {d}/{len(se)} episodes done, " + (f"{loc}/{len(se)} saved on the laptop (NAS was offline; filed by task 'HKTV file pending' when home)" if loc else f"{n}/{len(se)} on NAS") + (f" (check ep {', '.join(bad)})" if bad else "") + (f" [filing: {fl.get('result')}]" if fl.get("result") else ""))
         summ = f"List done ({len(shows)} show(s)): {okn}/{len(eps)} episodes downloaded. " + "; ".join(parts) + "."
         summ += (" (dry run: wrap-up simulated)." if status.get("dryRun") else ". StreamFab quit, laptop unmuted at 30%.") + (" FlyVPN still connected: needs Angus to disconnect." if status.get("vpnNeedsDisconnect") else "")
         alert(st, f"done:{b}", "DONE", status, None, summ, "\n".join(status.get("logTail") or []), None, "done")
