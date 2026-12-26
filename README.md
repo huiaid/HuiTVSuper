@@ -105,6 +105,8 @@ Angus, 25 Dec 2026 6:23 PM PT: the wrap-up remembers where each show lives in Sp
 
 Fix, 26 Dec 2026: new episodes of a mapped show always get `NN - <StreamFab name>.mp4` in its SpecialShows folder, even when that folder already holds `01.mp4`-style files (Angus, 25 Dec 2026 6:23 PM PT). Before this fix, `Move-ShowToSpecialShows` copied the folder's existing style, so the 26 Dec 2026 溫拿狂想曲（Ｉ） batch was filed as `01.mp4`, `03.mp4` ... next to the existing `02.mp4`, and the later rename step skipped the show because it was mapped. Those 16 files were renamed by hand to the myTV style. Backup on Angus-SWIFT: `C:\Users\Angus Hui\Scripts\HKTV-Batch.ps1.bak-20261226-mytvnaming`.
 
+Map addition, 26 Dec 2026: `溫拿狂想曲（ＩＩ）` -> `音樂節目/溫拿狂想曲（ＩＩ）` was added by hand for the Part II download (Angus, 26 Dec 2026 1:49 PM PT), and the empty destination folder was created on the NAS so the wrap-up files it there with `NN - <StreamFab name>.mp4`.
+
 #### How to add a show
 
 1. Open `swift/mytvsuper-specialshows-map.json`.

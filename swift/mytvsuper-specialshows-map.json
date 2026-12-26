@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-25 18:50",
+  "updated": "2026-12-26 13:55",
   "specialShowsRoot": "\\\\HuiNAS\\SpecialTVShows\\SpecialShows",
   "excludeShows": [
     "勁歌金曲"
@@ -45,6 +45,10 @@
     "鄧麗君特輯 '82": {
       "dest": "音樂節目/鄧麗君特輯 '82",
       "from": "DRM MPD move, HKTV categorize 24 Dec 2026"
+    },
+    "溫拿狂想曲（ＩＩ）": {
+      "dest": "音樂節目/溫拿狂想曲（ＩＩ）",
+      "from": "added by hand, Angus 26 Dec 2026 1:49 PM PT: download Part II, file like Part I"
     }
   }
 }
