@@ -98,10 +98,12 @@ Angus, 25 Dec 2026 6:23 PM PT: the wrap-up remembers where each show lives in Sp
 - Key: the show folder name StreamFab writes, which is the title with characters Windows cannot use in a file name removed.
 - Value: the folder under `\\HuiNAS\SpecialTVShows\SpecialShows`, written as `<category>/<show>`.
 - Built from the DRM MPD shows moved into SpecialShows in the 24 Dec 2026 HKTV categorize run. `勁歌金曲` is on `excludeShows` because Angus said on 24 Dec 2026 not to move it, so it keeps the current destination.
-- At wrap-up, and in the NAS-offline catch-up `-FilePending`, a mapped show is copied into its SpecialShows folder. The copy size is checked before the DRM MPD copy is removed. The number comes from `第N集` when present; if the file has no episode number, numbering continues after the episodes already in that folder. If that SpecialShows folder already uses `01.mp4` names, the new file keeps that style. If it uses `NN - ...` or still has StreamFab names, the new file uses `NN - <StreamFab name>.mp4`. A name clash gets `-1`.
+- At wrap-up, and in the NAS-offline catch-up `-FilePending`, a mapped show is copied into its SpecialShows folder. The copy size is checked before the DRM MPD copy is removed. The number comes from `第N集` when present; if the file has no episode number, numbering continues after the episodes already in that folder. A name clash gets `-1`.
 - A show that is not in the map keeps the current destination: shows stay in `DRM MPD\<show>`, dramas go to TVSeries.
 - Each wrap-up rescans SpecialShows. If exactly one category has a folder whose name matches the StreamFab show name, and the show is not already mapped and not excluded, that folder is added to the map. If the same show name is in more than one category, it is not added.
 - If the mapped show folder is split into year folders and the episode name contains one of those years, the episode goes into that year folder.
+
+Fix, 26 Dec 2026: new episodes of a mapped show always get `NN - <StreamFab name>.mp4` in its SpecialShows folder, even when that folder already holds `01.mp4`-style files (Angus, 25 Dec 2026 6:23 PM PT). Before this fix, `Move-ShowToSpecialShows` copied the folder's existing style, so the 26 Dec 2026 溫拿狂想曲（Ｉ） batch was filed as `01.mp4`, `03.mp4` ... next to the existing `02.mp4`, and the later rename step skipped the show because it was mapped. Those 16 files were renamed by hand to the myTV style. Backup on Angus-SWIFT: `C:\Users\Angus Hui\Scripts\HKTV-Batch.ps1.bak-20261226-mytvnaming`.
 
 #### How to add a show
 

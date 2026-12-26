@@ -635,7 +635,7 @@ function Move-ShowToSpecialShows([string]$SrcFolder,[string]$ShowDest,[bool]$Dry
   $videoNew=@{}
   foreach($v in ($vids | sort Name)){
     $destDir=Resolve-SpecialDest $ShowDest $v.Name
-    $style=Get-DestStyle $destDir
+    $style='plex'   # myTV SUPER always 'NN - <StreamFab name>.mp4' (Angus 25 Dec 2026 6:19/6:23 PM PT), even when the mapped SpecialShows folder already holds 01.mp4-style files; was Get-DestStyle, which copied the folder's numbered style (26 Dec 2026 Wynners fix)
     $info=Get-EpNumber $v.BaseName
     $ep=$info.ep
     if($null -eq $ep){
