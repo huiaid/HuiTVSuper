@@ -80,9 +80,36 @@ Run on SWIFT in pwsh: `& 'C:\Users\Angus Hui\Scripts\HKTV-Batch.ps1' <switch>`
 | `-Stop` | Stop the batch (disables the runner task). `-Stop -WrapUp` also quits StreamFab and unmutes to 30%. |
 | `-WrapUp` | Used with `-Stop` (see above). |
 | `-DryRun` | Fake run without StreamFab; never moves or renames files. |
-| `-RenameFolder <show folder>` | Manual rename of one show folder to 01.mp4, 02.mp4… regardless of category. Add `-DryRun` to only show the plan. Refuses the DRM MPD root. |
+| `-RenameFolder <show folder>` | Manual rename of one myTV SUPER show folder to NN - <StreamFab name>.mp4 (since 25 Dec 2026 6:19 PM PT; previously 01.mp4, 02.mp4). Add `-DryRun` to only show the plan. Refuses the DRM MPD root. |
 | `-FileDrama <folder> [-ShowUrl <page> \| -Year yyyy]` | Manual drama filing of one folder directly under DRM MPD. |
 | `-Force`, `-SimShot`, `-SimFail`, `-SimVpnOff`, `-SimCountry` | Test/simulation switches. |
+
+
+
+### myTV SUPER Plex names and SpecialShows map (25 Dec 2026)
+
+Angus, 25 Dec 2026 6:19 PM PT: myTV SUPER downloads only. Finished episodes are renamed `NN - <StreamFab default filename>.mp4` so Plex recognizes them. Example: `01 - 第1集 街市趣劇 - BANG BANG 咁嘅聲 - myTV SUPER線上看.mp4`. The number is 2 digits, or 3 digits past 99, and comes from `第N集` when that is in the name. A StreamFab name that was cut short with `…` is kept as it is. Nothing already on the NAS is renamed by this change. ViuTV and other downloads keep `01.mp4`, `02.mp4`.
+
+If the target name already exists, the new file gets `-1` before the extension instead of overwriting. A DRM MPD show folder that already had files before the batch is still left with its existing names.
+
+Angus, 25 Dec 2026 6:23 PM PT: the wrap-up remembers where each show lives in SpecialShows.
+
+- Map file: `swift/mytvsuper-specialshows-map.json` (on the laptop: `C:\Users\Angus Hui\Scripts\mytvsuper-specialshows-map.json`).
+- Key: the show folder name StreamFab writes, which is the title with characters Windows cannot use in a file name removed.
+- Value: the folder under `\\HuiNAS\SpecialTVShows\SpecialShows`, written as `<category>/<show>`.
+- Built from the DRM MPD shows moved into SpecialShows in the 24 Dec 2026 HKTV categorize run. `勁歌金曲` is on `excludeShows` because Angus said on 24 Dec 2026 not to move it, so it keeps the current destination.
+- At wrap-up, and in the NAS-offline catch-up `-FilePending`, a mapped show is copied into its SpecialShows folder. The copy size is checked before the DRM MPD copy is removed. The number comes from `第N集` when present; if the file has no episode number, numbering continues after the episodes already in that folder. If that SpecialShows folder already uses `01.mp4` names, the new file keeps that style. If it uses `NN - ...` or still has StreamFab names, the new file uses `NN - <StreamFab name>.mp4`. A name clash gets `-1`.
+- A show that is not in the map keeps the current destination: shows stay in `DRM MPD\<show>`, dramas go to TVSeries.
+- Each wrap-up rescans SpecialShows. If exactly one category has a folder whose name matches the StreamFab show name, and the show is not already mapped and not excluded, that folder is added to the map. If the same show name is in more than one category, it is not added.
+- If the mapped show folder is split into year folders and the episode name contains one of those years, the episode goes into that year folder.
+
+#### How to add a show
+
+1. Open `swift/mytvsuper-specialshows-map.json`.
+2. Under `shows`, add the StreamFab show folder name as the key, and `dest` as `<category>/<show>` under SpecialShows. Example: `"BANG BANG 咁嘅聲": {"dest": "音樂節目/BANG BANG 咁嘅聲", "from": "added by hand"}`.
+3. Save the file, copy it to `C:\Users\Angus Hui\Scripts\mytvsuper-specialshows-map.json` on Angus-SWIFT, and commit it.
+4. A show Angus moves by hand into SpecialShows does not need this if the SpecialShows folder name is the same as the StreamFab show name. The next wrap-up adds it.
+5. To stop a show being filed into SpecialShows, add its StreamFab name to `excludeShows`.
 
 ## ViuTV / StreamFab batch (added 16 Dec 2026)
 
@@ -176,7 +203,7 @@ The task XML names Angus's Windows account by its SID. On a new laptop or a new 
 - Every download goes into its own show folder: `\\HuiNAS\Movies\HKTV\DRM MPD\<show title>\`.
 - At wrap-up, a **drama** (myTV SUPER `main_cat` 劇集) has its episodes renamed to `01.mp4`, `02.mp4`… (3 digits if over 99 episodes) (since 16 Dec 2026 11:01 PM PT shows are renamed too, see below), then is filed to `\\HuiNAS\TVSeries\<prod_year>\<title>`. " <year>" is added to the folder name only when other versions exist (same title folder anywhere on TVSeries, more than one myTV SUPER programme with that title, or the check fails). If the target exists or the page/year is unclear, nothing is moved and a warning is logged.
 - ~~Shows that are not dramas keep their original StreamFab names and stay in `DRM MPD\<show title>\`. If the category cannot be read, the rename is skipped with a warning. `-RenameFolder` is a manual override.~~ Superseded 16 Dec 2026 11:01 PM PT.
-- **Numbered names for everything (Angus 16 Dec 2026 11:01 PM PT, "Please change name to 01,02,03,… in general"):** `HKTV-Batch.ps1` wrap-up renames episodes of dramas AND non-drama shows to `01.mp4`, `02.mp4`… (3 digits if over 99); no category check any more. Shows stay in `DRM MPD\<show title>\`, dramas are then filed to TVSeries as before. At `-Start` the script records the files each `DRM MPD\<show>` folder already has; if the folder already had other files before the batch, the wrap-up does not rename it and the existing names are kept (match the folder's existing naming when filing). The NAS-offline catch-up `-FilePending` does the same. A file with no parsable episode number keeps its name and gets a `WARNING, SKIP` line. `-RenameFolder` remains a manual override.
+- **Numbered names for everything (SUPERSEDED for myTV SUPER only, 25 Dec 2026 6:19 PM PT; ViuTV still uses 01.mp4) (Angus 16 Dec 2026 11:01 PM PT, "Please change name to 01,02,03,… in general"):** `HKTV-Batch.ps1` wrap-up renames episodes of dramas AND non-drama shows to `01.mp4`, `02.mp4`… (3 digits if over 99); no category check any more. Shows stay in `DRM MPD\<show title>\`, dramas are then filed to TVSeries as before. At `-Start` the script records the files each `DRM MPD\<show>` folder already has; if the folder already had other files before the batch, the wrap-up does not rename it and the existing names are kept (match the folder's existing naming when filing). The NAS-offline catch-up `-FilePending` does the same. A file with no parsable episode number keeps its name and gets a `WARNING, SKIP` line. `-RenameFolder` remains a manual override.
 - Never overwrite a file. Ambiguous episode names are skipped. Every rename is logged in `_rename-log.txt` in the show folder so it can be undone. A redone old file is kept with an `-old-...` suffix.
 - Alerts go from the Gemma watcher to the bot that started the batch (`-Initiator`). That bot tries the runbook fixes and escalates to IT Lead only if it cannot fix it.
 
