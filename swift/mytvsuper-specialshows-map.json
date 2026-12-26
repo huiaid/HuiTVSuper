@@ -1,0 +1,50 @@
+{
+  "version": 1,
+  "updated": "2026-12-25 18:50",
+  "specialShowsRoot": "\\\\HuiNAS\\SpecialTVShows\\SpecialShows",
+  "excludeShows": [
+    "勁歌金曲"
+  ],
+  "shows": {
+    "BANG BANG 咁嘅聲": {
+      "dest": "音樂節目/BANG BANG 咁嘅聲",
+      "from": "DRM MPD move, HKTV categorize 24 Dec 2026"
+    },
+    "BEYOND 特輯之勁 BAND 四鬥士": {
+      "dest": "音樂節目/BEYOND 特輯之勁 BAND 四鬥士",
+      "from": "DRM MPD move, HKTV categorize 24 Dec 2026"
+    },
+    "一周星星": {
+      "dest": "訪問節目/一周星星",
+      "from": "DRM MPD move, HKTV categorize 24 Dec 2026"
+    },
+    "最緊要許冠傑音樂特輯": {
+      "dest": "音樂節目/最緊要許冠傑音樂特輯",
+      "from": "DRM MPD move, HKTV categorize 24 Dec 2026"
+    },
+    "歡樂今宵 (黃金翡翠台版)": {
+      "dest": "綜藝節目/歡樂今宵 (黃金翡翠台版)",
+      "from": "DRM MPD move, HKTV categorize 24 Dec 2026"
+    },
+    "溫拿狂想曲（Ｉ）": {
+      "dest": "音樂節目/溫拿狂想曲（Ｉ）",
+      "from": "DRM MPD move, HKTV categorize 24 Dec 2026"
+    },
+    "甄妮－香港情未了": {
+      "dest": "音樂節目/甄妮－香港情未了",
+      "from": "DRM MPD move, HKTV categorize 24 Dec 2026"
+    },
+    "翡翠歌星賀台慶": {
+      "dest": "音樂節目/翡翠歌星賀台慶",
+      "from": "DRM MPD move, HKTV categorize 24 Dec 2026"
+    },
+    "萬千星輝賀台慶": {
+      "dest": "特備節目/萬千星輝賀台慶",
+      "from": "DRM MPD move, HKTV categorize 24 Dec 2026"
+    },
+    "鄧麗君特輯 '82": {
+      "dest": "音樂節目/鄧麗君特輯 '82",
+      "from": "DRM MPD move, HKTV categorize 24 Dec 2026"
+    }
+  }
+}

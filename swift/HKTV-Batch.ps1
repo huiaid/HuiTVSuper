@@ -308,6 +308,15 @@ function File-PendingEntry($e){
   # 3. rename to 01.mp4 ... for dramas AND shows (Angus 16 Dec 2026 11:01 PM PT; supersedes the 12 Dec 4:32 PM drama-only rename), unless DRM MPD\<show> already had files before the batch; then dramas are filed into TVSeries
   $mx=0; foreach($n in @($e.episodes)){ $mx=[math]::Max($mx,[int]$n) }
   if($e.destHadFiles){ PL "rename skipped: $dst already had files before this batch; existing names kept (match the folder's existing naming by hand if needed)" }
+  $M=Update-ShowMapFromSpecialShows @($sf) $false { param($m) PL $m }
+  $sp=Get-MappedDest $sf $M
+  if($sp){
+    PL "specialshows: filing $sf -> $sp"
+    Move-ShowToSpecialShows $dst $sp $false { param($m) PL $m }
+    Pend-Set $id @{status='filed';message="mapped show filed into $sp"}
+    PL "filed: mapped show is in $sp"
+    return
+  }
   else { Rename-ShowFolder $dst $false $mx { param($m) PL $m } | Out-Null }
   if($e.kind -eq 'show'){ Pend-Set $id @{status='filed';message="non-drama: files are in $dst"}; PL "filed: non-drama stays in $dst"; return }
   $mv=Move-DramaFolder $dst ([string]$e.prodYear) $false
@@ -456,6 +465,259 @@ function Get-EpNumber([string]$Base){
   if($nums.Count -eq 1){ return @{ep=[int]$nums[0];how='standalone number'} }
   if($nums.Count -gt 1){ return @{ep=$null;why=("several standalone numbers (" + (($nums | sort) -join ', ') + ")")} }
   return @{ep=$null;why='no episode number found'} }
+
+# ---- myTV SUPER Plex names + SpecialShows map (Angus 25 Dec 2026 6:19 PM and 6:23 PM PT) ----
+$SpecialRoot='\\HuiNAS\SpecialTVShows\SpecialShows'
+$MapFile=Join-Path $Root 'mytvsuper-specialshows-map.json'
+if($ScratchRoot){ $SpecialRoot="$ScratchRoot\SpecialShows"; $MapFile="$ScratchRoot\mytvsuper-specialshows-map.json" }
+
+function Test-PlexName([string]$Name){ return [bool]([IO.Path]::GetFileNameWithoutExtension($Name) -match '^\d{2,3} - ') }
+function Test-NumberedName([string]$Name){ return [bool]([IO.Path]::GetFileNameWithoutExtension($Name) -match '^\d{2,3}$') }
+function Get-LeadingNumber([string]$Name){
+  $b=[IO.Path]::GetFileNameWithoutExtension($Name)
+  if($b -match '^(\d{2,3})(?: - .*|$)'){ return [int]$matches[1] }
+  return $null
+}
+function Format-EpWidth([int]$Ep,[int]$Width){ return ('{0:D'+$Width+'}') -f $Ep }
+
+function Get-FreeFileName([string]$Dir,[string]$Name,[hashtable]$Claimed,[string]$SelfName=''){
+  $stem=[IO.Path]::GetFileNameWithoutExtension($Name)
+  $ext=[IO.Path]::GetExtension($Name)
+  $cand=$Name; $i=0
+  while($true){
+    $sameSelf = $SelfName -and ($cand -eq $SelfName)
+    $key=($Dir + '\' + $cand).ToLower()
+    $onDisk = (Test-Path -LiteralPath (Join-Path $Dir $cand)) -and -not $sameSelf
+    $claimedHit = $Claimed -and ($Claimed.ContainsKey($key) -or $Claimed.ContainsKey($cand.ToLower())) -and -not $sameSelf
+    if(-not $onDisk -and -not $claimedHit){ return $cand }
+    $i++
+    $cand = $stem + '-' + $i + $ext
+    if($i -gt 50){ return $cand }
+  }
+}
+
+function Read-ShowMap {
+  $m=@{version=1; excludeShows=@('勁歌金曲'); shows=@{}}
+  if(-not (Test-Path -LiteralPath $MapFile)){ return $m }
+  try{
+    $j=Get-Content -LiteralPath $MapFile -Raw -Encoding utf8 | ConvertFrom-Json -AsHashtable
+    if($j.excludeShows){ $m.excludeShows=@($j.excludeShows) }
+    if($j.shows){
+      foreach($k in @($j.shows.Keys)){
+        $v=$j.shows[$k]
+        $isDict = ($v -is [hashtable]) -or ($v -is [System.Collections.IDictionary])
+        $dest=$(if($isDict){ [string]$v.dest } else { [string]$v })
+        $from=$(if($isDict){ [string]$v.from } else { '' })
+        if($dest){ $m.shows[[string]$k]=@{dest=$dest; from=$from} }
+      }
+    }
+  }catch{ L ("specialshows map: could not read $MapFile : " + $_.Exception.Message) }
+  return $m
+}
+function Save-ShowMap($M){
+  $shows=[ordered]@{}
+  foreach($k in @($M.shows.Keys | sort)){ $shows[$k]=[ordered]@{dest=[string]$M.shows[$k].dest; from=[string]$M.shows[$k].from} }
+  $obj=[ordered]@{version=1; updated=(Get-Date -Format 'yyyy-MM-dd HH:mm'); specialShowsRoot='\\HuiNAS\SpecialTVShows\SpecialShows'; excludeShows=@($M.excludeShows); shows=$shows}
+  $json=$obj | ConvertTo-Json -Depth 6
+  [IO.File]::WriteAllText($MapFile, $json, [Text.UTF8Encoding]::new($false))
+}
+
+function Find-SpecialShowFolders([string]$ShowName){
+  $hits=@()
+  if(-not $ShowName -or -not (Test-Path -LiteralPath $SpecialRoot -PathType Container)){ return $hits }
+  foreach($cat in @(Get-ChildItem -LiteralPath $SpecialRoot -Directory -Force -EA SilentlyContinue)){
+    if($cat.Name -in '#recycle','TMP'){ continue }
+    $p=Join-Path $cat.FullName $ShowName
+    if(Test-Path -LiteralPath $p -PathType Container){ $hits += ($cat.Name + '/' + $ShowName) }
+  }
+  return $hits
+}
+
+function Update-ShowMapFromSpecialShows([string[]]$ShowNames,[bool]$Dry,[scriptblock]$LogFn){
+  $say={ param($m) if($LogFn){ & $LogFn $m } }
+  $M=Read-ShowMap
+  $changed=$false
+  foreach($name in @($ShowNames | ? { $_ } | select -Unique)){
+    if(@($M.excludeShows) -contains $name){ & $say "specialshows map: $name is excluded (left where the current destination logic puts it)"; continue }
+    if($M.shows.ContainsKey($name)){
+      $dest=Join-Path $SpecialRoot (($M.shows[$name].dest) -replace '/','\')
+      if(-not (Test-Path -LiteralPath $dest -PathType Container)){ & $say "specialshows map: $name -> $($M.shows[$name].dest) but that folder is missing; this show falls back to the current destination" }
+      continue
+    }
+    $hits=@(Find-SpecialShowFolders $name)
+    if($hits.Count -eq 1){
+      $M.shows[$name]=@{dest=$hits[0]; from=('SpecialShows rescan ' + (Get-Date -Format 'yyyy-MM-dd'))}
+      $changed=$true
+      & $say "specialshows map: added $name -> $($hits[0]) (folder name matches the StreamFab show name)"
+    } elseif($hits.Count -gt 1){
+      & $say ("specialshows map: $name matches more than one SpecialShows folder (" + ($hits -join ', ') + "); not added, current destination kept")
+    }
+  }
+  if($changed -and -not $Dry){ try{ Save-ShowMap $M; & $say "specialshows map: saved $MapFile" }catch{ & $say ("specialshows map: could not save: " + $_.Exception.Message) } }
+  return $M
+}
+
+function Get-MappedDest([string]$ShowName,$M){
+  if(-not $ShowName -or -not $M){ return $null }
+  if(@($M.excludeShows) -contains $ShowName){ return $null }
+  if(-not $M.shows.ContainsKey($ShowName)){ return $null }
+  $rel=[string]$M.shows[$ShowName].dest
+  $dest=Join-Path $SpecialRoot ($rel -replace '/','\')
+  if(-not (Test-Path -LiteralPath $dest -PathType Container)){ return $null }
+  return $dest
+}
+
+function Get-FolderVideos([string]$Dir){
+  if(-not (Test-Path -LiteralPath $Dir -PathType Container)){ return @() }
+  return @(Get-ChildItem -LiteralPath $Dir -File -Force -EA SilentlyContinue | ? { $RenameVideoExt -contains $_.Extension.ToLower() -and $_.Name -notlike '*-old-*' })
+}
+
+function Get-DestStyle([string]$Dir){
+  $files=@(Get-FolderVideos $Dir)
+  if(-not $files.Count){ return 'plex' }
+  $plex=@($files | ? { Test-PlexName $_.Name }).Count
+  $num=@($files | ? { Test-NumberedName $_.Name }).Count
+  if($plex -gt 0){ return 'plex' }
+  if($num -gt 0){ return 'numbered' }
+  return 'plex'
+}
+
+function Get-MaxEpisodeInFolder([string]$Dir){
+  $max=0
+  foreach($f in @(Get-FolderVideos $Dir)){
+    $n=Get-LeadingNumber $f.Name
+    if($null -eq $n){ $r=Get-EpNumber $f.BaseName; if($null -ne $r.ep){ $n=[int]$r.ep } }
+    if($null -ne $n){ $max=[math]::Max($max,[int]$n) }
+  }
+  return $max
+}
+
+function Resolve-SpecialDest([string]$ShowDest,[string]$FileName){
+  $years=@(Get-ChildItem -LiteralPath $ShowDest -Directory -Force -EA SilentlyContinue | ? { $_.Name -match '^(19|20)\d{2}$' })
+  $rootVids=@(Get-FolderVideos $ShowDest)
+  if($years.Count -and -not $rootVids.Count){
+    $found=@([regex]::Matches($FileName,'(19|20)\d{2}') | % { $_.Value } | select -Unique)
+    $match=@($found | ? { Test-Path -LiteralPath (Join-Path $ShowDest $_) -PathType Container })
+    if($match.Count -eq 1){ return (Join-Path $ShowDest $match[0]) }
+  }
+  return $ShowDest
+}
+
+function Get-FiledName([string]$OriginalName,[int]$Ep,[string]$Style,[int]$Width){
+  $ext=[IO.Path]::GetExtension($OriginalName)
+  $nn=Format-EpWidth $Ep $Width
+  if($Style -eq 'numbered'){ return ($nn + $ext) }
+  if(Test-PlexName $OriginalName){ return $OriginalName }
+  if(Test-NumberedName $OriginalName){ return ($nn + ' - ' + $OriginalName) }
+  return ($nn + ' - ' + $OriginalName)
+}
+
+function Copy-VerifiedThenRemove([string]$Src,[string]$DestFile){
+  $len=[int64](Get-Item -LiteralPath $Src).Length
+  $tmp=$DestFile + '.hktv-tmp'
+  if(Test-Path -LiteralPath $tmp){ Remove-Item -LiteralPath $tmp -Force }
+  Copy-Item -LiteralPath $Src -Destination $tmp -Force -ErrorAction Stop
+  if([int64](Get-Item -LiteralPath $tmp).Length -ne $len){ Remove-Item -LiteralPath $tmp -Force -EA SilentlyContinue; throw "size mismatch after copy: $Src" }
+  if(Test-Path -LiteralPath $DestFile){ Remove-Item -LiteralPath $tmp -Force -EA SilentlyContinue; throw "target appeared, not overwritten: $DestFile" }
+  Rename-Item -LiteralPath $tmp -NewName (Split-Path $DestFile -Leaf) -ErrorAction Stop
+  if(-not (Test-Path -LiteralPath $DestFile) -or [int64](Get-Item -LiteralPath $DestFile).Length -ne $len){ throw "target missing or wrong size: $DestFile" }
+  Remove-Item -LiteralPath $Src -Force -ErrorAction Stop
+  return $len
+}
+
+function Move-ShowToSpecialShows([string]$SrcFolder,[string]$ShowDest,[bool]$Dry,[scriptblock]$LogFn){
+  $say={ param($m) if($LogFn){ & $LogFn $m } }
+  if(-not (Test-Path -LiteralPath $SrcFolder -PathType Container)){ & $say "specialshows: source folder not found: $SrcFolder"; return }
+  $files=@(Get-ChildItem -LiteralPath $SrcFolder -File -Force -EA SilentlyContinue | ? { $_.Name -ne '_rename-log.txt' -and $_.Name -notlike '*-old-*' -and $_.Name -notlike '*.hktv-tmp' })
+  $vids=@($files | ? { $RenameVideoExt -contains $_.Extension.ToLower() })
+  $sides=@($files | ? { $RenameVideoExt -notcontains $_.Extension.ToLower() })
+  $claimed=@{}
+  $videoNew=@{}
+  foreach($v in ($vids | sort Name)){
+    $destDir=Resolve-SpecialDest $ShowDest $v.Name
+    $style=Get-DestStyle $destDir
+    $info=Get-EpNumber $v.BaseName
+    $ep=$info.ep
+    if($null -eq $ep){
+      $lead=Get-LeadingNumber $v.Name
+      if($null -ne $lead){ $ep=$lead; $how='number already in the file name' }
+      else { $ep=(Get-MaxEpisodeInFolder $destDir) + 1; $how='continued after existing episodes' }
+    } else { $how=$info.how }
+    $maxSeen=[math]::Max([int]$ep, (Get-MaxEpisodeInFolder $destDir))
+    $w=$(if($maxSeen -gt 99){3}else{2})
+    $want=Get-FiledName $v.Name ([int]$ep) $style $w
+    $final=Get-FreeFileName $destDir $want $claimed
+    $claimed[(($destDir + '\' + $final).ToLower())]=$true
+    $videoNew[$v.BaseName]=@{dir=$destDir; name=$final; style=$style}
+    $tag=$(if($Dry){'DRY specialshows: '}else{'specialshows: '})
+    if($Dry){ & $say ($tag + $v.Name + " -> " + (Join-Path $destDir $final) + " (" + $v.Length + " bytes, " + $how + ", style " + $style + ")"); continue }
+    try{
+      $len=Copy-VerifiedThenRemove $v.FullName (Join-Path $destDir $final)
+      & $say ($tag + $v.Name + " -> " + (Join-Path $destDir $final) + " ($len bytes verified, source removed, " + $how + ", style " + $style + ")")
+    }catch{ & $say ($tag + "ERROR " + $v.Name + " : " + $_.Exception.Message + " (source kept)") }
+  }
+  foreach($f in $sides){
+    $m=@($videoNew.Keys | ? { $f.Name.StartsWith($_ + '.', [StringComparison]::OrdinalIgnoreCase) } | sort Length -Descending)
+    if(-not $m.Count){ & $say ("specialshows: sidecar left in place (no matching video): " + $f.Name); continue }
+    $vn=$videoNew[$m[0]]
+    if($vn.style -eq 'numbered'){
+      $sideName=[IO.Path]::GetFileNameWithoutExtension($vn.name) + $f.Name.Substring($m[0].Length)
+    } else {
+      $lead=Get-LeadingNumber $vn.name
+      $nn=$(if($null -ne $lead){ ([IO.Path]::GetFileNameWithoutExtension($vn.name) -replace ' - .*','') } else { '00' })
+      if(Test-PlexName $f.Name){ $sideName=$f.Name } else { $sideName=$nn + ' - ' + $f.Name }
+    }
+    $final=Get-FreeFileName $vn.dir $sideName $claimed
+    $claimed[(($vn.dir + '\' + $final).ToLower())]=$true
+    if($Dry){ & $say ("DRY specialshows sidecar: " + $f.Name + " -> " + (Join-Path $vn.dir $final)); continue }
+    try{
+      $len=Copy-VerifiedThenRemove $f.FullName (Join-Path $vn.dir $final)
+      & $say ("specialshows sidecar: " + $f.Name + " -> " + (Join-Path $vn.dir $final) + " ($len bytes verified)")
+    }catch{ & $say ("specialshows sidecar ERROR " + $f.Name + " : " + $_.Exception.Message + " (source kept)") }
+  }
+}
+
+function Get-BatchShowNames($S){
+  $list=$(if($S.shows){@($S.shows)}else{@(@{index=1;title=$S.title;episodes=$S.episodes})})
+  $names=@()
+  foreach($sh in $list){
+    $ti=$(if($sh.title){$sh.title}else{@(@($sh.episodes) | ? { $_.title } | select -First 1).title})
+    $sf=ShowFolderName $ti
+    if($sf){ $names += $sf }
+  }
+  $pn=Paths $S
+  if(Test-Path -LiteralPath $pn.nas -PathType Container){
+    foreach($d in @(Get-ChildItem -LiteralPath $pn.nas -Directory -Force -EA SilentlyContinue)){ $names += $d.Name }
+  }
+  return @($names | select -Unique)
+}
+
+function File-MappedShows($S){
+  $pn=Paths $S; $dry=[bool]$S.dryRun
+  $names=@(Get-BatchShowNames $S)
+  $batch=@(Get-BatchShowNames $S)
+  $M=Update-ShowMapFromSpecialShows $names $dry { param($m) L $m }
+  $list=$(if($S.shows){@($S.shows)}else{@(@{index=1;title=$S.title;episodes=$S.episodes})})
+  foreach($sh in $list){
+    $ti=$(if($sh.title){$sh.title}else{@(@($sh.episodes) | ? { $_.title } | select -First 1).title})
+    $sf=ShowFolderName $ti
+    if(-not $sf){ continue }
+    $dest=Get-MappedDest $sf $M
+    if(-not $dest){ L "specialshows: $sf is not mapped; current destination logic kept"; continue }
+    $folder=Join-Path $pn.nas $sf
+    if(-not (Test-Path -LiteralPath $folder -PathType Container)){ L "specialshows: $sf mapped to $dest but source folder not found: $folder"; continue }
+    L "specialshows: filing $sf -> $dest"
+    Move-ShowToSpecialShows $folder $dest $dry { param($m) L $m }
+    if($sh.filing){ } 
+    $sh.specialFiled=$true
+  }
+}
+
+function Test-ShowMapped([string]$ShowName){
+  if(-not $ShowName){ return $false }
+  $M=Read-ShowMap
+  return [bool](Get-MappedDest $ShowName $M)
+}
 function Rename-ShowFolder([string]$Folder,[bool]$Dry,[int]$MaxEpHint=0,[scriptblock]$LogFn=$null){
   $out=[Collections.Generic.List[string]]::new()
   function Say($m){ $out.Add($m); if($LogFn){ & $LogFn $m } }
@@ -467,20 +729,20 @@ function Rename-ShowFolder([string]$Folder,[bool]$Dry,[int]$MaxEpHint=0,[scriptb
   $skipOld=@($files | ? { $_.Name -like '*-old-*' -and (& $isVid $_) })
   $vids=@($files | ? { (& $isVid $_) -and $_.Name -notlike '*-old-*' })
   $sides=@($files | ? { -not (& $isVid $_) -and $_.Name -ne '_rename-log.txt' -and $_.Name -notlike '*-old-*' })
-  $already=@($vids | ? { $_.BaseName -match '^\d{2,3}$' })
-  $todo=@($vids | ? { $_.BaseName -notmatch '^\d{2,3}$' })
+  $already=@($vids | ? { $_.BaseName -match '^\d{2,3}$' -or $_.BaseName -match '^\d{2,3} - ' })
+  $todo=@($vids | ? { $_.BaseName -notmatch '^\d{2,3}$' -and $_.BaseName -notmatch '^\d{2,3} - ' })
   if(-not $todo.Count){ Say "rename: $full : no episode files to rename ($(@($already).Count) already numbered)"; return $out }
   $info=@{}   # video base -> result
   foreach($v in $todo){ $info[$v.BaseName]=Get-EpNumber $v.BaseName }
   # width: 3 digits if any episode number (found, already numbered, or in the batch) is > 99
   $maxEp=$MaxEpHint
   foreach($v in $todo){ if($null -ne $info[$v.BaseName].ep){ $maxEp=[math]::Max($maxEp,[int]$info[$v.BaseName].ep) } }
-  foreach($a in $already){ $maxEp=[math]::Max($maxEp,[int]$a.BaseName) }
+  foreach($a in $already){ $n=Get-LeadingNumber $a.Name; if($null -ne $n){ $maxEp=[math]::Max($maxEp,[int]$n) } }
   $w=$(if($maxEp -gt 99){3}else{2})
   # duplicates: same episode number on two different videos (including one already numbered)
   $byEp=@{}
   foreach($v in $todo){ $e=$info[$v.BaseName].ep; if($null -ne $e){ if(-not $byEp[[int]$e]){ $byEp[[int]$e]=@() }; $byEp[[int]$e]+=$v.Name } }
-  foreach($a in $already){ $e=[int]$a.BaseName; if(-not $byEp[$e]){ $byEp[$e]=@() }; $byEp[$e]+=$a.Name }
+  foreach($a in $already){ $e=Get-LeadingNumber $a.Name; if($null -ne $e){ if(-not $byEp[$e]){ $byEp[$e]=@() }; $byEp[$e]+=$a.Name } }
   $tag=$(if($Dry){'DRY rename: '}else{'rename: '})
   $skip=0; $plan=@(); $okBase=@{}
   foreach($v in ($todo | sort Name)){
@@ -488,14 +750,14 @@ function Rename-ShowFolder([string]$Folder,[bool]$Dry,[int]$MaxEpHint=0,[scriptb
     if($null -eq $r.ep){ $skip++; Say ($tag + "WARNING, SKIP (" + $r.why + ") " + $v.Name); continue }
     if(@($byEp[[int]$r.ep]).Count -gt 1){ $skip++; Say ($tag + "SKIP (episode " + $r.ep + " found in more than one file: " + (@($byEp[[int]$r.ep]) -join ' | ') + ") " + $v.Name); continue }
     $okBase[$v.BaseName]=[int]$r.ep
-    $plan += [pscustomobject]@{ep=[int]$r.ep;old=$v.Name;new=(('{0:D'+$w+'}') -f [int]$r.ep)+$v.Extension;len=$v.Length;how=$r.how}
+    $plan += [pscustomobject]@{ep=[int]$r.ep;old=$v.Name;new=(('{0:D'+$w+'}') -f [int]$r.ep)+' - '+$v.Name;len=$v.Length;how=$r.how}   # myTV SUPER Plex name (Angus 25 Dec 2026 6:19 PM PT)
   }
   # sidecars follow their video's base name
   $allVidBases=@($vids | % BaseName)
   foreach($f in $sides){
     $m=@($okBase.Keys | ? { $f.Name.StartsWith($_ + '.', [StringComparison]::OrdinalIgnoreCase) } | sort Length -Descending)
-    if($m.Count){ $b=$m[0]; $plan += [pscustomobject]@{ep=$okBase[$b];old=$f.Name;new=(('{0:D'+$w+'}') -f $okBase[$b])+$f.Name.Substring($b.Length);len=$f.Length;how='sidecar'}; continue }
-    if($f.BaseName -match '^\d{2,3}$' -or @($already | ? { $f.Name.StartsWith($_.BaseName + '.', [StringComparison]::OrdinalIgnoreCase) }).Count){ continue }  # sidecar of an already numbered episode
+    if($m.Count){ $b=$m[0]; $plan += [pscustomobject]@{ep=$okBase[$b];old=$f.Name;new=(('{0:D'+$w+'}') -f $okBase[$b])+' - '+$f.Name;len=$f.Length;how='sidecar'}; continue }
+    if($f.BaseName -match '^\d{2,3}$' -or (Test-PlexName $f.Name) -or @($already | ? { $f.Name.StartsWith($_.BaseName + '.', [StringComparison]::OrdinalIgnoreCase) }).Count){ continue }  # sidecar of an already numbered episode
     $m2=@($todo | ? { $f.Name.StartsWith($_.BaseName + '.', [StringComparison]::OrdinalIgnoreCase) })
     if($m2.Count){ $skip++; Say ($tag + "SKIP (its video was skipped) " + $f.Name); continue }
     $r=Get-EpNumber ([IO.Path]::GetFileNameWithoutExtension($f.Name))
@@ -507,7 +769,11 @@ function Rename-ShowFolder([string]$Folder,[bool]$Dry,[int]$MaxEpHint=0,[scriptb
     $tp=Join-Path $full $p.new
     # case-insensitive NAS: a target equal to this file's own old name is fine; otherwise never overwrite
     $taken=(Test-Path -LiteralPath $tp) -and ($p.new -ne $p.old)
-    if($claimed.ContainsKey($p.new.ToLower()) -or $taken){ $skip++; Say ($tag + "SKIP (target exists) " + $p.old + " -> " + $p.new); continue }
+    $want=$p.new
+    $free=Get-FreeFileName $full $want $claimed $p.old
+    if($free -ne $want){ Say ($tag + "name clash, using " + $free + " instead of " + $want) }
+    $p.new=$free
+    $tp=Join-Path $full $p.new
     $claimed[$p.new.ToLower()]=$true
     if($Dry){ Say ($tag + $p.old + " -> " + $p.new + " (" + $p.len + " bytes, " + $p.how + ")"); $planned++; continue }
     try{
@@ -543,6 +809,7 @@ function RenameBatchShows($S){
     if(-not $sf){ L "rename skipped for show $($sh.index): no show title, files are in the DRM MPD root"; continue }
     $folder=Join-Path $pn.nas $sf
     if(-not (Test-Path -LiteralPath $folder -PathType Container)){ L "rename skipped for show $($sh.index): folder not found $folder"; continue }
+    if(Test-ShowMapped $sf){ L "rename skipped for show $($sh.index) $ti : mapped to SpecialShows; filed there with the SpecialShows naming"; continue }
     # Dramas AND shows (Angus 16 Dec 2026 11:01 PM PT, "Please change name to 01,02,03,… in general"); supersedes the 12 Dec 4:32 PM drama-only rename. No category check needed any more.
     # Skip when the show folder already had other files before the batch (existing naming kept; matching it is done by the bot).
     $pre=$null
@@ -552,7 +819,7 @@ function RenameBatchShows($S){
       $cut=PD $S.createdAt
       $pre=@(Get-ChildItem -LiteralPath $folder -File -Force -EA SilentlyContinue | ? { $_.Name -ne '_rename-log.txt' -and $_.CreationTime -lt $cut } | % Name) }
     if(@($pre).Count){ $ex=((@($pre) | select -First 3) -join ' | '); L "rename skipped for show $($sh.index) $ti : $folder already had $(@($pre).Count) file(s) before this batch (e.g. $ex); existing names kept, match the folder's existing naming if needed"; continue }
-    L "rename, show $($sh.index) $ti : renaming episodes to 01, 02, ... (dramas and shows)"
+    L "rename, show $($sh.index) $ti : renaming episodes to NN - <StreamFab name> (myTV SUPER, Angus 25 Dec 2026 6:19 PM PT)"
     $mx=0; foreach($e in @($sh.episodes)){ $mx=[math]::Max($mx,[int]$e.ep) }
     Rename-ShowFolder $folder $dry $mx { param($m) L $m } | Out-Null
   }
@@ -746,6 +1013,7 @@ function FileDramaBatch($S){   # $true = finished (or nothing to do); $false = c
     if(-not $sf){ & $setF 'no title' 'no show title' $true; continue }
     $folder=Join-Path $pn.nas $sf
     if(-not (Test-Path -LiteralPath $folder -PathType Container)){ & $setF 'folder not found' $folder $true; & $warn "folder $folder not found, nothing filed"; continue }
+    if(Test-ShowMapped $sf){ & $setF 'mapped to SpecialShows' $sf $true; L "show $($sh.index) $ti : mapped to SpecialShows, not filed to TVSeries"; continue }
     $meta=Get-ProgrammeMeta $sh.url
     if(-not $meta.ok){ & $setF 'not filed (page unreadable)' $meta.why $true; & $warn "$($meta.why) ($($sh.url)); folder left in DRM MPD"; continue }
     L "show $($sh.index) $ti : myTV SUPER category [$($meta.category)] kind=$($meta.kind) prod_year=[$($meta.years -join ',')] episodes=$($meta.eps) ($($meta.url))"
@@ -779,6 +1047,7 @@ function WrapUpPhase($S){
     elseif($S.vpn.adapterUp){ L "FlyVPN was not started by this batch: leaving it connected" }
     $S.vpnNeedsDisconnect=[bool]($S.vpnStartedByBatch -and $S.vpn.adapterUp)
     if($localFlow -and -not $S.pendingRecorded){ try{ Pend-FinishBatch $S }catch{ L ('pending manifest error: ' + $_.Exception.Message); Err $S $null 'pending_manifest_error' ('could not record the local-only batch in the pending-filing manifest: ' + $_.Exception.Message) $null }; $S.pendingRecorded=$true; $S.renameDone=$true; $S.dramaFilingDone=$true }   # NAS offline: no rename/filing now; -FilePending does it when home
+    if(-not $S.specialFilingDone){ try{ File-MappedShows $S }catch{ L ('specialshows filing error: ' + $_.Exception.Message) }; $S.specialFilingDone=$true }
     if(-not $S.renameDone){ try{ RenameBatchShows $S }catch{ L ('rename error: ' + $_.Exception.Message) }; $S.renameDone=$true }
     if(-not $S.dramaFilingDone){ $fd=$true; try{ $fd=FileDramaBatch $S }catch{ L ('drama filing error: ' + $_.Exception.Message); Err $S $null 'drama_filing_warning' ('drama filing error: ' + $_.Exception.Message) $null }; if($fd){ $S.dramaFilingDone=$true } else { return } }
     $S.state='DONE'; $S.doneAt=Iso (Get-Date); SyncView $S; $S.summary=@(AllShowsSummary $S); L ("LIST DONE: " + ($S.summary -join " | ") + " (FlyVPN still connected=$($S.vpnNeedsDisconnect))"); SetTask $false } }
