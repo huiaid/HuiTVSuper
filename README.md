@@ -26,6 +26,7 @@ It holds:
 ```
 swift/                      Scripts folder of the Angus-SWIFT laptop (C:\Users\Angus Hui\Scripts)
 swift/HKTV-Batch/           example -ListFile inputs (batch lists)
+swift/Anime-StreamFab/      anime StreamFab notes and parse check (C:\Users\Angus Hui\Scripts\Anime-StreamFab)
 swift/ProgramData-HKTV/     FlyVPN helper and its one-time admin setup (C:\ProgramData\HKTV)
 windows-tasks/              scheduled tasks on Angus-SWIFT, exported as XML (UTF-16, as schtasks writes them)
 mac-mini/streamfab-watch/   Gemma StreamFab watcher (/Users/process/Projects/streamfab-watch)
@@ -66,6 +67,12 @@ mac-mini/tesla/             Tesla Fleet API OAuth callback helper
 | `HKTV-Batch/register-filepending-task.ps1` | Registers the HKTV file pending task that files batches saved locally while the NAS was offline (13 Dec 2026). |
 | `HKTV-Batch/file-zhouxing-20261216-2148.ps1` | One-off wrap-up that filed the 一周星星 batch of 16 Dec 2026 into SpecialTVShows. |
 | `ViuTV-Daily-Audio.ps1`, `ViuTV-Daily-Q.ps1`, `ViuTV-Daily-S.ps1`, `ViuTV-Daily-Start.ps1`, `ViuTV-Daily-VPN.ps1` | One-off helpers from the 18 Dec 2026 ViuTV daily retry (mute/check audio, status, start, VPN check). |
+| `Anime-StreamFab-Runner.ps1` | Anime download runner for StreamFab (Netflix first, Crunchyroll fallback), added 20 Dec 2026. |
+| `Anime-File-To-Plex.ps1` | Files finished anime downloads into the matching Plex/NAS Anime folder, keeping that folder's existing filename format. |
+| `Save-AnimeCreds.ps1` | Asks for a Netflix or Crunchyroll login and saves it in Windows Credential Manager. The password is not stored in this repository. |
+| `Anime-StreamFab/README.md`, `Anime-StreamFab/parse-check.ps1` | Anime runner notes and a parse check. |
+| `mytvsuper-specialshows-map.json` | Show-to-SpecialShows folder map used by the myTV SUPER wrap-up (25-26 Dec 2026). |
+| `HKTV-Batch/wynners-list.txt`, `HKTV-Batch/wynners2-list.txt` | Batch list files for 溫拿狂想曲（Ｉ） and 溫拿狂想曲（ＩＩ） (26 Dec 2026). |
 
 ### HKTV-Batch.ps1 switches
 
