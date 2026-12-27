@@ -4,7 +4,7 @@
 #           -Stop [-WrapUp]   -Resume   -Status
 # Rules (Angus): FlyVPN on Hong Kong first; highest resolution, every audio, every subtitle; one episode at a time;
 # mute before downloading; when ALL done quit StreamFab, unmute at 30%; FlyVPN is elevated: we use the 'HKTV VPN Connect/Disconnect' tasks. Angus 10 Dec 2026: a public IP in HK needs no VPN; disconnect at the end only if this batch started the VPN.
-param([string]$Initiator='IT Lead',[string]$FileDrama,[string]$Year,[string]$RenameFolder,[switch]$Start,[string]$ListFile,[switch]$Stop,[switch]$Resume,[switch]$Status,[switch]$WrapUp,[string]$ShowUrl,[string]$Title,[string]$Episodes,[string]$Name,[switch]$DryRun,[string]$SimShot,[int]$SimFail=0,[switch]$SimVpnOff,[string]$SimCountry='',[switch]$Force,[switch]$ClearFailedOnly,[switch]$CheckOnly,[string]$TvRootOverride,[switch]$FilePending,[string]$PendingId,[string]$ScratchRoot,[switch]$PendingList)
+param([string]$Initiator='IT Lead',[string]$FileDrama,[string]$Year,[string]$RenameFolder,[switch]$Start,[string]$ListFile,[switch]$Stop,[switch]$Resume,[switch]$Status,[switch]$WrapUp,[string]$ShowUrl,[string]$Title,[string]$Episodes,[string]$Name,[switch]$DryRun,[string]$SimShot,[int]$SimFail=0,[switch]$SimVpnOff,[string]$SimCountry='',[switch]$Force,[switch]$ClearFailedOnly,[switch]$CheckOnly,[string]$TvRootOverride,[switch]$FilePending,[string]$PendingId,[string]$ScratchRoot,[switch]$PendingList,[string]$DestDir)
 $ErrorActionPreference='Continue'
 $NL=[Environment]::NewLine
 $Root='C:\Users\Angus Hui\Scripts'
@@ -998,6 +998,58 @@ function Move-DramaFolder([string]$Folder,[string]$Year,[bool]$Dry,[datetime]$De
   if($cf2.Count -ne $files.Count -or $sum2 -ne $bytes){ $res.msg="final check failed ($($cf2.Count) files, $sum2 bytes vs $($files.Count), $bytes); source kept"; return $res }
   Remove-Item -LiteralPath $src -Recurse -Force -ErrorAction Stop
   $res.status='moved'; $res.msg=("moved {0} file(s), {1:N1} GB: {2} -> {3} (counts and sizes verified, source removed) [{4}]" -f $files.Count,($bytes/1GB),$src,$dest,$chk.whyName); $res.dest=$dest; return $res }
+
+function Move-DramaToExactDest([string]$Folder,[string]$Dest,[bool]$Dry,[datetime]$Deadline=[datetime]::MaxValue,[scriptblock]$Beat=$null){
+  # 26 Dec 2026: Angus chose an exact TVSeries folder (雪山飛狐 1978 -> \\HuiNAS\TVSeries\1978\雪山飛狐), overriding the programme year and the "title year" folder name.
+  $res=@{status='error';msg='';dest=$Dest}
+  $src=[IO.Path]::GetFullPath($Folder).TrimEnd('\')
+  if(-not (Test-Path -LiteralPath $src -PathType Container)){ $res.msg="folder not found: $src"; return $res }
+  if((Split-Path $src -Parent) -ne $RealNas){ $res.msg="refusing: $src is not a show folder directly under $RealNas"; return $res }
+  $destFull=[IO.Path]::GetFullPath($Dest).TrimEnd('\')
+  $tv=[IO.Path]::GetFullPath($TvRoot).TrimEnd('\')
+  if(-not $destFull.StartsWith($tv + '\', [StringComparison]::OrdinalIgnoreCase)){ $res.msg="refusing: destination is not under $tv : $destFull"; return $res }
+  $yearDir=Split-Path $destFull -Parent
+  if(-not (Test-Path -LiteralPath $yearDir -PathType Container)){ $res.status='noyear'; $res.msg="year folder $yearDir does not exist"; return $res }
+  if(Test-Path -LiteralPath $destFull){
+    $existing=@(Get-ChildItem -LiteralPath $destFull -Force -EA SilentlyContinue)
+    if($existing.Count){
+      $srcNames=@{}
+      foreach($f in @(Get-ChildItem -LiteralPath $src -Recurse -File -Force)){ $srcNames[$f.FullName.Substring($src.Length).TrimStart('\')] = [int64]$f.Length }
+      $foreign=$false
+      foreach($e in $existing){
+        $rel=$e.FullName.Substring($destFull.Length).TrimStart('\')
+        if(-not $e.PSIsContainer){ if(-not $srcNames.ContainsKey($rel) -or $srcNames[$rel] -ne [int64]$e.Length){ $foreign=$true } }
+      }
+      if($foreign){ $res.status='exists'; $res.msg="target already exists and is not empty: $destFull"; return $res }
+    }
+  }
+  $files=@(Get-ChildItem -LiteralPath $src -Recurse -File -Force)
+  $bytes=[int64]($files | Measure-Object Length -Sum).Sum
+  if($Dry){ $res.status='dry'; $res.msg="DRY: would copy $($files.Count) file(s) from $src to $destFull"; return $res }
+  if(-not (Test-Path -LiteralPath $destFull)){ New-Item -ItemType Directory -Path $destFull -Force | Out-Null }
+  $n=0
+  foreach($f in $files){
+    $rel=$f.FullName.Substring($src.Length).TrimStart('\')
+    $t=Join-Path $destFull $rel
+    $td=Split-Path $t -Parent
+    if(-not (Test-Path -LiteralPath $td)){ New-Item -ItemType Directory -Path $td -Force | Out-Null }
+    if(Test-Path -LiteralPath $t){
+      if((Get-Item -LiteralPath $t).Length -eq $f.Length){ $n++; continue }
+      $res.status='exists'; $res.msg="NOT overwritten, different file already at $t; source kept"; return $res
+    }
+    Copy-Item -LiteralPath $f.FullName -Destination $t -ErrorAction Stop
+    if((Get-Item -LiteralPath $t).Length -ne $f.Length){ $res.msg="size mismatch after copy: $rel; source kept"; return $res }
+    $n++
+    if($Beat -and ($n % 5 -eq 0)){ & $Beat }
+    if((Get-Date) -gt $Deadline){ $res.status='partial'; $res.msg="copy paused after $n of $($files.Count) files; continues on the next tick"; return $res }
+  }
+  $cf=@(Get-ChildItem -LiteralPath $destFull -Recurse -File -Force)
+  $sum=[int64]($cf | Measure-Object Length -Sum).Sum
+  if($cf.Count -lt $files.Count){ $res.msg="verification failed: $($cf.Count) files at destination vs $($files.Count) source; source kept"; return $res }
+  Remove-Item -LiteralPath $src -Recurse -Force -ErrorAction Stop
+  $res.status='moved'; $res.msg=("moved {0} file(s), {1:N1} GB: {2} -> {3} (sizes verified, source removed) [exact destination chosen by Angus]" -f $files.Count,($bytes/1GB),$src,$destFull)
+  return $res
+}
 function FileDramaBatch($S){   # $true = finished (or nothing to do); $false = copy paused, continue next tick
   $pn=Paths $S
   if($S.dryRun){ L "DRY: would read each show's myTV SUPER category/year and file dramas into $TvRoot"; return $true }
@@ -1021,9 +1073,10 @@ function FileDramaBatch($S){   # $true = finished (or nothing to do); $false = c
     if($meta.kind -ne 'drama'){ & $setF 'not filed (category unclear)' $meta.why $true; & $warn "category unclear: $($meta.why) [$($meta.category)]; folder left in DRM MPD"; continue }
     if(-not $meta.year){ & $setF 'not filed (year unclear)' "prod_year tags: [$($meta.years -join ',')]" $true; & $warn "drama but the year is unclear (prod_year tags: [$($meta.years -join ', ')]); folder left in DRM MPD"; continue }
     $beat={ Save $S }
-    $mv=Move-DramaFolder $folder $meta.year $false $deadline $beat
+    if($S.destDirOverride){ $mv=Move-DramaToExactDest $folder ([string]$S.destDirOverride) $false $deadline $beat; L ("show $($sh.index) $ti : exact destination override " + $S.destDirOverride) }
+    else { $mv=Move-DramaFolder $folder $meta.year $false $deadline $beat }
     switch($mv.status){
-      'moved'  { & $setF "moved to TVSeries\$($meta.year)" $mv.msg $true; L $mv.msg }
+      'moved'  { & $setF $(if($S.destDirOverride){"moved to " + $S.destDirOverride}else{"moved to TVSeries\$($meta.year)"}) $mv.msg $true; L $mv.msg }
       'partial'{ L "show $($sh.index) $ti : $($mv.msg)"; return $false }
       'exists' { & $setF "not moved (destination exists)" $mv.msg $true; & $warn "NOT moved, $($mv.msg). Folder left in DRM MPD; Angus to decide" }
       default  { & $setF "not moved ($($mv.status))" $mv.msg $true; & $warn "NOT moved, $($mv.msg). Folder left in DRM MPD" } } }
@@ -1110,6 +1163,7 @@ if($Start){  $old=Load; if($old -and -not (Terminal $old) -and -not $Force){ "A 
     episodes=@($shows[0].episodes)}
   if($DryRun){ $sd="$Dir\dry"; New-Item -ItemType Directory "$sd\Temp","$sd\NAS" -Force | Out-Null; if(-not (Test-Path "$sd\StreamFab.log")){ Set-Content "$sd\StreamFab.log" '' }
     $S.sim=@{log="$sd\StreamFab.log";tmp="$sd\Temp";nas="$sd\NAS";shot=$SimShot;failLeft=$SimFail;vpnOff=[bool]$SimVpnOff;country=$SimCountry} }
+  if($DestDir){ $S.destDirOverride=$DestDir; L "destination override: $DestDir" }
   L ("=== START batch $Name : " + (($shows | % { "show $($_.index) $($_.title) $($_.url) ep " + (($_.episodes | % ep) -join ',') }) -join ' ; ') + " dryRun=$([bool]$DryRun)"); Save $S
   try{ Save-DestBefore $S; Save $S }catch{ L "WARNING: could not snapshot existing DRM MPD show folders: $($_.Exception.Message)" }   # numnames 16 Dec 2026
   if($nasOffStart -and -not $DryRun){ try{ Pend-AddShows $S $metas; L "pending-filing manifest: $(@($S.shows).Count) show(s) recorded ($PendF)" }catch{ L "WARNING: pending-filing manifest write failed: $($_.Exception.Message)" } }
