@@ -27,7 +27,7 @@ $WorkDir    = Join-Path $DiagDir 'work'
 $FlyExe     = 'C:\Program Files (x86)\FlyVPN\FlyVPN.exe'
 $PS51       = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $FallbackServer = '160'
-$MaxAttempts = 3
+$MaxAttempts = 6
 # Window-relative layout (fractions of the FlyVPN main window; measured 10 Dec 2026 on 2087x1525 px window)
 $L_Connect  = @(0.8716, 0.9161)   # Connect / Disconnect button
 $L_Refresh  = @(0.8927, 0.1284)   # re-measure latency icon
@@ -143,10 +143,18 @@ function ConvertFrom-OcrList($lines, [int]$W, [int]$H) {
     })
 }
 function Select-Candidates($rows) {
+  # 26 Dec 2026: residential servers can be listed with no latency (#154, #164). Try those before the #160 fallback,
+  # then other visible Hong Kong servers, instead of stopping after one failed fallback search.
   $res = @($rows | Where-Object { $_.Residential -and $null -ne $_.Ping } | Sort-Object Ping)
   $seen = @{}; $list = [Collections.Generic.List[object]]::new()
   foreach ($r in $res) { if (-not $seen[$r.Server]) { $seen[$r.Server] = 1; $list.Add($r) } }
+  foreach ($r in @($rows | Where-Object { $_.Residential -and $null -eq $_.Ping })) {
+    if (-not $seen[$r.Server]) { $seen[$r.Server] = 1; $list.Add($r) }
+  }
   if (-not $seen[$FallbackServer]) { $list.Add([pscustomobject]@{ Server = $FallbackServer; Ping = $null; Residential = $true; Fallback = $true }) }
+  foreach ($r in @($rows | Where-Object { -not $_.Residential -and $null -ne $_.Ping } | Sort-Object Ping)) {
+    if (-not $seen[$r.Server]) { $seen[$r.Server] = 1; $list.Add($r) }
+  }
   $list
 }
 
@@ -199,6 +207,11 @@ if ($Action -eq 'Connect') {
 if (-not (Test-Admin)) {
   Write-Log 'refused: Connect/Disconnect/Diagnose must run elevated (use the HKTV VPN scheduled tasks)'
   Save-Status ([ordered]@{ result = 'failed'; message = 'not elevated' }); exit 2
+}
+if ($Action -in @('Connect','Diagnose') -and (Get-Process -Name consent -ErrorAction SilentlyContinue)) {
+  Write-Log 'uac_prompt: a UAC consent prompt is open; not driving FlyVPN'
+  Save-Status ([ordered]@{ result = 'uac_prompt'; message = 'uac_prompt: a UAC consent prompt is open; not launching FlyVPN or clicking' })
+  exit 4
 }
 $mutex = [Threading.Mutex]::new($false, 'Global\HKTV-FlyVPN-Control')
 if (-not $mutex.WaitOne(0)) { Write-Log 'another FlyVPN-Control run is active; exiting'; exit 3 }
@@ -264,9 +277,50 @@ function Get-FlyWindows {
 function Hide-Toasters { foreach ($h in [HkU]::Windows()) { if ([HkU]::Cls($h) -eq 'GeniumToaster') { [void][HkU]::ShowWindow($h, 0) } } }
 function Get-Main { Get-FlyWindows | Where-Object { $_.Visible -and $_.Title -eq 'FlyVPN' } | Sort-Object { $_.W * $_.Hh } -Descending | Select-Object -First 1 }
 function Save-Shot($w, [string]$path) {
-  $bmp = New-Object System.Drawing.Bitmap $w.W, $w.Hh
-  $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($w.L, $w.T, 0, 0, $bmp.Size)
-  $bmp.Save($path); $g.Dispose(); $bmp.Dispose(); $path
+  # 26 Dec 2026: CopyFromScreen can fail with "handle is invalid" on a secure desktop or locked screen.
+  # Retry briefly, then BitBlt the same rectangle. If both fail, raise screen_unavailable instead of a bare exception.
+  $last = $null
+  for ($i = 1; $i -le 3; $i++) {
+    try {
+      $bmp = New-Object System.Drawing.Bitmap $w.W, $w.Hh
+      $g = [System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($w.L, $w.T, 0, 0, $bmp.Size)
+      $bmp.Save($path); $g.Dispose(); $bmp.Dispose(); return $path
+    } catch {
+      $last = $_.Exception.Message
+      try { if ($g) { $g.Dispose() } } catch {}
+      try { if ($bmp) { $bmp.Dispose() } } catch {}
+      Start-Sleep -Seconds 2
+    }
+  }
+  try {
+    if (-not ('HkBlit' -as [type])) {
+      Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public class HkBlit {
+ [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr h);
+ [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr h, IntPtr dc);
+ [DllImport("gdi32.dll")] public static extern bool BitBlt(IntPtr d,int x,int y,int w,int h,IntPtr s,int sx,int sy,int r);
+ [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleDC(IntPtr dc);
+ [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleBitmap(IntPtr dc,int w,int h);
+ [DllImport("gdi32.dll")] public static extern IntPtr SelectObject(IntPtr dc, IntPtr o);
+ [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr o);
+ [DllImport("gdi32.dll")] public static extern bool DeleteDC(IntPtr dc);
+}
+'@
+    }
+    $dc = [HkBlit]::GetDC([IntPtr]::Zero)
+    $mem = [HkBlit]::CreateCompatibleDC($dc)
+    $hb = [HkBlit]::CreateCompatibleBitmap($dc, $w.W, $w.Hh)
+    [void][HkBlit]::SelectObject($mem, $hb)
+    $ok = [HkBlit]::BitBlt($mem, 0, 0, $w.W, $w.Hh, $dc, $w.L, $w.T, 0x00CC0020)
+    if ($ok) {
+      $img = [System.Drawing.Image]::FromHbitmap($hb)
+      $img.Save($path); $img.Dispose()
+    }
+    [void][HkBlit]::DeleteObject($hb); [void][HkBlit]::DeleteDC($mem); [void][HkBlit]::ReleaseDC([IntPtr]::Zero, $dc)
+    if ($ok) { Write-Log 'screen capture: CopyFromScreen failed, BitBlt succeeded'; return $path }
+  } catch { $last = $_.Exception.Message }
+  throw ('screen_unavailable: CopyFromScreen failed (' + $last + '); BitBlt also failed. Secure desktop, UAC prompt, or locked screen.')
 }
 function Read-Window($w) { $png = Save-Shot $w (Join-Path $WorkDir 'now.png'); Get-Ocr $png }
 function Get-StatusText($w, $lines) {
@@ -326,16 +380,28 @@ function Save-Diag([string]$why) {
     Write-Log "diagnostics saved: $DiagDir (*-$stamp)"
   } catch { Write-Log ('diag failed: ' + $_.Exception.Message) }
 }
+function Test-UacPrompt {
+  [bool](Get-Process -Name consent -ErrorAction SilentlyContinue)
+}
+function Start-FlyVpnUnelevated {
+  # 26 Dec 2026: do not Start-Process FlyVPN.exe from this elevated task or a normal shell; that raised UAC.
+  # explorer.exe starts it with the interactive user's token.
+  if (Test-UacPrompt) { throw 'uac_prompt: a UAC consent prompt is already open; not launching FlyVPN' }
+  Start-Process -FilePath (Join-Path $env:WINDIR 'explorer.exe') -ArgumentList ('"' + $FlyExe + '"')
+  Start-Sleep 2
+  if (Test-UacPrompt) { throw 'uac_prompt: launching FlyVPN raised a UAC consent prompt' }
+}
 function Open-FlyMain {
   Hide-Toasters
+  if (Test-UacPrompt) { throw 'uac_prompt: a UAC consent prompt is open; not launching FlyVPN' }
   if (-not (Get-Process FlyVPN -ErrorAction SilentlyContinue)) {
-    Write-Log 'FlyVPN not running; starting it'
-    Start-Process -FilePath $FlyExe
+    Write-Log 'FlyVPN not running; starting it via explorer (no UAC)'
+    Start-FlyVpnUnelevated
     $deadline = (Get-Date).AddSeconds(60)
     while ((Get-Date) -lt $deadline -and -not (Get-FlyWindows | Where-Object { $_.Title -eq 'FlyVPN' })) { Start-Sleep 2 }
     Start-Sleep 10
   } else {
-    Start-Process -FilePath $FlyExe      # single instance: brings the tray window up (seen working 10 Dec 17:29)
+    Start-FlyVpnUnelevated      # single instance: brings the tray window up, without a direct elevated launch
     Start-Sleep 3
   }
   $m = Get-Main
@@ -394,9 +460,45 @@ function Find-ByServer($m, [string]$num) {
     if (-not (Click-Rel $m $L_Search)) { return $null }
     Start-Sleep -Milliseconds 600
     if (-not (Assert-FlyForeground)) { Write-Log 'search: FlyVPN lost foreground before typing; not typing'; return $null }
+    # Clear leftover search text. Ctrl+A did not clear it on 26 Dec 2026, so also send Backspace repeatedly and verify.
     [System.Windows.Forms.SendKeys]::SendWait('^a'); Start-Sleep -Milliseconds 200
-    [System.Windows.Forms.SendKeys]::SendWait('{BACKSPACE}'); Start-Sleep -Milliseconds 200
+    [System.Windows.Forms.SendKeys]::SendWait('{BACKSPACE}'); Start-Sleep -Milliseconds 150
+    1..24 | ForEach-Object { [System.Windows.Forms.SendKeys]::SendWait('{BACKSPACE}') }
+    Start-Sleep -Milliseconds 300
+    $cleared = $false
+    $probe = Get-Main
+    if ($probe) {
+      $top = @(Read-Window $probe | Where-Object { $_.Y2 -lt $probe.Hh * 0.11 -and $_.X1 -gt $probe.W * 0.30 -and $_.X2 -lt $probe.W * 0.70 })
+      $topText = (($top | ForEach-Object Text) -join ' ')
+      if ($topText -notmatch '\d') { $cleared = $true }
+      else { Write-Log ("search box still has text after clear: " + $topText) }
+    }
+    if (-not $cleared) {
+      [System.Windows.Forms.SendKeys]::SendWait('^a'); Start-Sleep -Milliseconds 150
+      1..30 | ForEach-Object { [System.Windows.Forms.SendKeys]::SendWait('{DELETE}'); [System.Windows.Forms.SendKeys]::SendWait('{BACKSPACE}') }
+      [System.Windows.Forms.SendKeys]::SendWait('{HOME}'); Start-Sleep -Milliseconds 80
+      [System.Windows.Forms.SendKeys]::SendWait('+{END}'); Start-Sleep -Milliseconds 80
+      [System.Windows.Forms.SendKeys]::SendWait('{DEL}')
+      Start-Sleep -Milliseconds 300
+      $probe = Get-Main
+      if ($probe) {
+        $top = @(Read-Window $probe | Where-Object { $_.Y2 -lt $probe.Hh * 0.11 -and $_.X1 -gt $probe.W * 0.30 -and $_.X2 -lt $probe.W * 0.70 })
+        $topText = (($top | ForEach-Object Text) -join ' ')
+        if ($topText -notmatch '\d') { $cleared = $true } else { Write-Log ("search box still not clear; not typing over '" + $topText + "'") }
+      } else { $cleared = $true }
+    }
+    if (-not $cleared) { continue }
     [System.Windows.Forms.SendKeys]::SendWait($text); Start-Sleep -Milliseconds 2500
+    $probe = Get-Main
+    if ($probe) {
+      $top = @(Read-Window $probe | Where-Object { $_.Y2 -lt $probe.Hh * 0.11 -and $_.X1 -gt $probe.W * 0.28 -and $_.X2 -lt $probe.W * 0.72 })
+      $topText = (($top | ForEach-Object Text) -join ' ')
+      $want = ($text -replace '\s','')
+      $got = ($topText -replace '\s','')
+      if ($got -and $got -notmatch [regex]::Escape($num)) { Write-Log ("search text not verified, wanted '" + $text + "' saw '" + $topText + "'") }
+      elseif ($got -match [regex]::Escape($num)) { Write-Log ("search text verified: '" + $topText + "'") }
+      else { Write-Log ("search text not verified, wanted '" + $text + "' (search box OCR empty)") }
+    }
     foreach ($enter in @($false, $true)) {
       if ($enter) { if (-not (Assert-FlyForeground)) { return $null }; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep -Milliseconds 2500 }
       $mm = Get-Main; if (-not $mm) { return $null }
@@ -514,7 +616,7 @@ try {
       $fb = $cands | Where-Object { $_.Fallback } | Select-Object -First 1
       foreach ($c in $cands) {
         if ($n -ge $MaxAttempts) { break }
-        if ($n -eq ($MaxAttempts - 1) -and -not $c.Fallback -and $fb) { $c = $fb }
+        # last-attempt override to the single fallback removed 26 Dec 2026; candidates already include fallback and other HK servers
         $n++
         Write-Log "attempt $n of $($MaxAttempts): #$($c.Server)"
         $m = Get-Main; if (-not $m) { $m = Open-FlyMain }
@@ -522,7 +624,7 @@ try {
         Save-Diag "attempt $n failed (#$($c.Server))"
         [void](Disconnect-Ui)
         $m = Open-FlyMain; if ($m) { $rows = Get-HkRows $m }
-        if ($c.Fallback) { break }
+        # 26 Dec 2026: keep trying the remaining Hong Kong candidates after the fallback fails
       }
       if ($done) { Save-State ([pscustomobject]@{ server = $used.Server; ping = $used.Ping; connectedAt = (Get-Date).ToString('s') }) }
       $s = Get-NetSnapshot
@@ -535,9 +637,13 @@ try {
     }
   }
 } catch {
-  Write-Log ('ERROR: ' + $_.Exception.Message)
-  Save-Diag ('error: ' + $_.Exception.Message)
-  Save-Status ([ordered]@{ result = 'failed'; message = ('error: ' + $_.Exception.Message) })
+  $msg = $_.Exception.Message
+  $code = 'failed'
+  if ($msg -match '^uac_prompt') { $code = 'uac_prompt' }
+  elseif ($msg -match '^screen_unavailable') { $code = 'screen_unavailable' }
+  Write-Log ('ERROR: ' + $msg)
+  Save-Diag ('error: ' + $msg)
+  Save-Status ([ordered]@{ result = $code; message = $msg })
   Close-FlyMain
   exit 1
 } finally {
