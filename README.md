@@ -245,3 +245,8 @@ Left out on purpose: logs, status/state files, screenshots, media, `.bak` backup
 ### Clearing failed/leftover StreamFab download rows (16 Dec 2026)
 
 `HKTV-ClearFailed.ps1` no longer clicks a fixed spot for the trash icon. It finds the row through UI Automation, hovers the row so its icons show, clicks the rightmost icon (the trash; the play/start icon is to its left) and checks that the Delete Task dialog names the same title before pressing Delete. The group header's "Failed: 0" counter is no longer mistaken for a row, and the group chevron is found by pixels. `ViuTV-Runner.ps1` now runs the same clear on its first tick (before the first episode) and when all items have ended; `ViuTV-Runner.ps1 -ClearFailed [-DryRun]` runs it by hand (wrap-up: before quitting StreamFab). Only failed or leftover "Ready to Download" rows in the Downloading list are removed; the Downloaded history and video files are never touched. On 16 Dec 2026 the fixed script cleared the leftover rows (Downloading 6 -> 0; Downloaded stayed 314). Live copies of `HKTV-Batch.ps1` and `HKTV-Move.ps1` from the SWIFT laptop are included. Backups on SWIFT: `*.bak-20261216-clearfix`.
+
+## Skills (bot runbooks)
+- `skills/mytvsuper-streamfab-batch/SKILL.md`: myTV SUPER download recipe on the Angus-SWIFT laptop with HKTV-Batch.ps1 (NAS check, one-job start, Gemma watcher alerts, stop that also ends the running tick, subtitle-tick fix, updater Skip-only, `NN - <StreamFab title>.mp4` naming, wrap-up). Added 26 Dec 2026.
+- `skills/viutv-streamfab-batch/SKILL.md`: ViuTV download recipe with ViuTV-Runner.ps1.
+- `skills/streamfab-batch-handover.md`: copy of the full shared runbook and troubleshooting (source: bot computer /home/box/agent-data/household/streamfab-batch-handover.md).
