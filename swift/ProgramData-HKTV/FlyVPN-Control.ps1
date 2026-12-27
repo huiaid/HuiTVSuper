@@ -401,8 +401,9 @@ function Open-FlyMain {
     while ((Get-Date) -lt $deadline -and -not (Get-FlyWindows | Where-Object { $_.Title -eq 'FlyVPN' })) { Start-Sleep 2 }
     Start-Sleep 10
   } else {
-    Start-FlyVpnUnelevated      # single instance: brings the tray window up, without a direct elevated launch
-    Start-Sleep 3
+    # 27 Dec 2026: FlyVPN is already running. Do not start it again; explorer.exe launching FlyVPN.exe raised UAC at 00:08.
+    # The hidden main window is restored below with ShowWindow.
+    Write-Log 'FlyVPN already running; restoring its window without launching it'
   }
   $m = Get-Main
   if (-not $m) {
