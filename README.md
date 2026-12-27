@@ -199,7 +199,7 @@ The task XML names Angus's Windows account by its SID. On a new laptop or a new 
 
 ## Key rules for StreamFab batches
 
-- Exact drama destination (26 Dec 2026): `-Start ... -DestDir \HuiNAS\TVSeries978\雪山飛狐` stores that folder on the batch. At wrap-up the drama is filed there instead of `TVSeries\<myTV year>\<title>`. Use it when Angus names the folder, for example when the programme year tag differs from the year he wants. Never overwrites; a destination that already holds other files is left alone.
+- Exact drama destination (26 Dec 2026): `-Start ... -DestDir \\HuiNAS\TVSeries\1978\雪山飛狐` stores that folder on the batch. At wrap-up the drama is filed there instead of `TVSeries\<myTV year>\<title>`. Use it when Angus names the folder, for example when the programme year tag differs from the year he wants. Never overwrites; a destination that already holds other files is left alone.
 - Highest resolution offered, every audio language, every subtitle track. A show that offers no subtitles is not an error.
 - Subtitle fix (26 Dec 2026, 一周星星 ep 21): `HKTV-Next.ps1` no longer runs the pop-up check or re-activates StreamFab while a combo drop-down is open. That check let the LiveUpdate window take the foreground, and bringing StreamFab back closed the drop-down before the subtitle item was clicked, so the offered subtitle stayed unticked (combo 'None', start code 8). If a mouse click still leaves a track unticked, it tries UI Automation Toggle once.
 - After any myTV SUPER sign-in, pick the "Yau Pung" profile.
