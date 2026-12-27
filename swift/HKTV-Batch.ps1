@@ -81,6 +81,21 @@ function VpnTask($S,[string]$which){  # 'Connect' or 'Disconnect': run the eleva
     if($v.result -in 'ok','failed'){ $ok=($v.result -eq 'ok'); if($which -eq 'Connect'){ $ok=$ok -and [bool]$v.hongKong }
       L "'$tn' result=$($v.result) hongKong=$($v.hongKong) connected=$($v.connected)"; return @{ran=$true;ok=$ok;msg="result=$($v.result) hongKong=$($v.hongKong) connected=$($v.connected) $($v.message)"} } }
   L "'$tn' gave no result in 6 min"; return @{ran=$true;ok=$false;msg="no result from '$tn' within 6 min"} }
+$VpnStateF='C:\ProgramData\HKTV\vpn-state.json'
+function VpnTaskConnectedAt {  # connectedAt written by FlyVPN-Control.ps1 (the 'HKTV VPN Connect' task) each time it connects FlyVPN; $null if unreadable
+  try{ $j=Get-Content -LiteralPath $VpnStateF -Raw -ErrorAction Stop | ConvertFrom-Json -DateKind String; if($j.connectedAt){ return [datetime]::Parse([string]$j.connectedAt) } }catch{}
+  $null }
+function ClaimVpnOwnership($S,[string]$when){  # 27 Dec 2026 (fox1978-1-10): the 'HKTV VPN Connect' task can be run by hand while the batch waits, and the batch is then -Resumed;
+  # the batch never saw that connect succeed, so vpnStartedByBatch stayed false and wrap-up left FlyVPN connected. The task writes vpn-state.json connectedAt whenever it brings FlyVPN up.
+  # If that time is after this batch started, the task brought FlyVPN up for this batch: own it. A connection made before the batch started has an older connectedAt and is not claimed.
+  if($S.vpnStartedByBatch -or $S.dryRun){ return }
+  if(-not $S.vpn -or -not $S.vpn.adapterUp){ return }
+  $at=VpnTaskConnectedAt; if(-not $at){ return }
+  $created=PD $S.createdAt; if(-not $created){ return }
+  if($at -lt $created.AddSeconds(-2)){ return }
+  if($S.vpnStateAtStart -and $at -le ([datetime]::Parse([string]$S.vpnStateAtStart)).AddSeconds(1)){ return }   # same connection that was already up when the batch started
+  $S.vpnStartedByBatch=$true; $S.vpnOwnedBy='HKTV VPN Connect task'; $S.vpnOwnedAt=Iso (Get-Date)
+  L "$when`: FlyVPN was connected by the 'HKTV VPN Connect' task at $($at.ToString('yyyy-MM-dd HH:mm:ss')), after this batch started ($($created.ToString('yyyy-MM-dd HH:mm:ss'))); vpnStartedByBatch=true" }
 function MuteNow($S){ if($S.dryRun){ $S.audio=@{muted=[HKVol]::GetMute();level=[math]::Round([HKVol]::GetLevel(),3);note='dry run: read only'}; L "DRY: would mute (now muted=$($S.audio.muted) level=$($S.audio.level))"; return }
   try{ [HKVol]::SetMute($true); $S.audio=@{muted=[HKVol]::GetMute();level=[math]::Round([HKVol]::GetLevel(),3)}; L "muted=$($S.audio.muted)" }catch{ Err $S $null 'mute_failed' $_.Exception.Message $null } }
 function EpByNo($S,$n){ $S.episodes | ? { $_.ep -eq $n } | select -First 1 }
@@ -387,7 +402,8 @@ function Tick($S){
   if(-not $next){ $S.state='FINISHING'; $S.currentEp=$null; L "all episodes of all shows downloaded"; WrapUpPhase $S; return }
   if($S.shows -and $next.show -ne $S.currentShow){ L "=== next: show $($next.show)/$(@($S.shows).Count) $($next.title) $($next.url)"; $S.currentShow=$next.show; SyncView $S }
   if(-not $S.vpnStartDone){ $S.vpnStartDone=$true; L "VPN check at start"
-    if(-not (Vpn $S)){
+    $null=Vpn $S; $S.vpnUpAtStart=[bool]$S.vpn.adapterUp; $vs0=VpnTaskConnectedAt; $S.vpnStateAtStart=$(if($vs0){$vs0.ToString('s')}else{$null}); L "VPN at start: adapter up=$($S.vpnUpAtStart), last 'HKTV VPN Connect' connect at $($S.vpnStateAtStart)"   # 27 Dec 2026: baseline for ClaimVpnOwnership
+    if(-not $S.vpn.ok){
       if($S.dryRun){ L "DRY: start: not HK (country=$($S.vpn.country)); would run 'HKTV VPN Connect' once (dry run never starts VPN tasks)" }
       else { $S.lastVpnTry=Iso (Get-Date); $c=VpnTask $S 'Connect'; $S.vpnConnect=$c; if($c.ok){ $S.vpnStartedByBatch=$true; L "batch started FlyVPN (vpnStartedByBatch=true)" } else { Err $S $null 'vpn_connect_failed' $c.msg $null } } }
     elseif($S.vpn.adapterUp){ L "start: FlyVPN already connected (not started by this batch)" } }
@@ -397,6 +413,7 @@ function Tick($S){
       if($c.ok){ $S.vpnStartedByBatch=$true; L "batch started FlyVPN (vpnStartedByBatch=true)" }
       if(-not $c.ok){ Err $S $null 'vpn_connect_failed' $c.msg $null } } }
   elseif(-not $S.vpn.adapterUp){ if($S.hkNoVpnLogged -ne $true){ L "public IP is HK with no VPN adapter: no VPN needed"; $S.hkNoVpnLogged=$true } }
+  ClaimVpnOwnership $S 'tick'
   if(-not (Vpn $S)){ if($S.state -ne 'WAITING_VPN'){ Err $S $next.ep 'vpn_off' ("FlyVPN not connected to Hong Kong (adapter up=$($S.vpn.adapterUp), country=$($S.vpn.country))") $null }; $S.state='WAITING_VPN'; return }
   if(-not $S.mutedOnce){ MuteNow $S; $S.mutedOnce=$true } elseif(-not $S.dryRun -and -not [HKVol]::GetMute()){ MuteNow $S }
   if(-not $S.failedCleared){ $S.failedCleared=$true; ClearFailedEntries $S }   # Angus 12 Dec 2026 11:13 PM PT: leftover failed entries removed once per batch, before the first episode is queued
@@ -1096,7 +1113,10 @@ function WrapUpPhase($S){
   if($localFlow -or $missing.Count -eq 0 -or ((Get-Date)-(PD $S.wrapUpAt)).TotalMinutes -ge $NasWaitMin){
     if($missing.Count -and -not $localFlow){ Err $S $null 'nas_missing' ("not on NAS after $NasWaitMin min: " + (($missing | % { "show $(ShowNo $_) ep $($_.ep)" }) -join ', ')) $null }
     Vpn $S | Out-Null
-    if($S.vpnStartedByBatch -and $S.vpn.adapterUp -and -not $S.dryRun){ $d=VpnTask $S 'Disconnect'; $S.vpnDisconnect=$d; Vpn $S | Out-Null }
+    ClaimVpnOwnership $S 'wrap-up'
+    if($S.vpnStartedByBatch -and $S.vpn.adapterUp -and -not $S.dryRun){ $d=VpnTask $S 'Disconnect'; $S.vpnDisconnect=$d; Vpn $S | Out-Null
+      if($S.vpn.adapterUp){ L "wrap-up: FlyVPN still connected after disconnect ($($d.msg)); retrying once"; $d=VpnTask $S 'Disconnect'; $S.vpnDisconnectRetry=$d; Vpn $S | Out-Null }   # 27 Dec 2026: verify, retry once
+      if($S.vpn.adapterUp){ L "WARNING wrap-up: FlyVPN is still connected after disconnect and one retry; disconnect it with 'HKTV VPN Disconnect'" } else { L "wrap-up: FlyVPN disconnected (started by this batch or its 'HKTV VPN Connect' task)" } }
     elseif($S.vpn.adapterUp){ L "FlyVPN was not started by this batch: leaving it connected" }
     $S.vpnNeedsDisconnect=[bool]($S.vpnStartedByBatch -and $S.vpn.adapterUp)
     if($localFlow -and -not $S.pendingRecorded){ try{ Pend-FinishBatch $S }catch{ L ('pending manifest error: ' + $_.Exception.Message); Err $S $null 'pending_manifest_error' ('could not record the local-only batch in the pending-filing manifest: ' + $_.Exception.Message) $null }; $S.pendingRecorded=$true; $S.renameDone=$true; $S.dramaFilingDone=$true }   # NAS offline: no rename/filing now; -FilePending does it when home
@@ -1172,7 +1192,7 @@ if($Start){  $old=Load; if($old -and -not (Terminal $old) -and -not $Force){ "A 
 if($Stop){ $S=Load; SetTask $false; if($S -and -not (Terminal $S)){ $S.state='STOPPED'; $S.stoppedAt=Iso (Get-Date); L "=== STOPPED by command"
     if($WrapUp -and -not $S.dryRun){ Get-Process StreamFab64 -ErrorAction SilentlyContinue | Stop-Process -Force; [HKVol]::SetMute($false); [HKVol]::SetLevel($Vol); L "stop wrap-up: StreamFab quit, unmuted at 30%" }
     Save $S }; "Stopped. Task disabled."; exit 0 }
-if($Resume){ $S=Load; if($S -and $S.state -in 'NEEDS_HELP','STOPPED','WAITING_VPN'){ @(AllEps $S) | ? { $_.result -in 'failed','starting','downloading' } | % { $_.result='pending'; $_.attempts=0 }; $S.state='RESUMED'; if($S.shows){ $nx=@(AllEps $S | ? { $_.result -eq 'pending' }) | select -First 1; if($nx){ $S.currentShow=$nx.show } }; L "=== RESUMED"; Save $S; SetTask $true; Start-ScheduledTask -TaskName $TaskName; "Resumed." } else { "Nothing to resume." }; exit 0 }
+if($Resume){ $S=Load; if($S -and $S.state -in 'NEEDS_HELP','STOPPED','WAITING_VPN'){ @(AllEps $S) | ? { $_.result -in 'failed','starting','downloading' } | % { $_.result='pending'; $_.attempts=0 }; $S.state='RESUMED'; if($S.shows){ $nx=@(AllEps $S | ? { $_.result -eq 'pending' }) | select -First 1; if($nx){ $S.currentShow=$nx.show } }; L "=== RESUMED"; try{ Vpn $S | Out-Null; ClaimVpnOwnership $S 'resume' }catch{ L "resume: VPN ownership check failed: $($_.Exception.Message)" }; Save $S; SetTask $true; Start-ScheduledTask -TaskName $TaskName; "Resumed." } else { "Nothing to resume." }; exit 0 }
 
 # ---------- scheduled tick ----------
 $mtx=[System.Threading.Mutex]::new($false,'Global\HKTVBatchRunner'); $got=$false
