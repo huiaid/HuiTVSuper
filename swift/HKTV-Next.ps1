@@ -151,7 +151,7 @@ $UA=[System.Windows.Automation.AutomationElement]
 function DlgRoot { $R.FindFirst([System.Windows.Automation.TreeScope]::Descendants,(New-Object System.Windows.Automation.PropertyCondition($UA::ClassNameProperty,'DRMDownLoaderTryOutDialog'))) }
 function DlgCtl($sfx){ $d=DlgRoot; if(-not $d){ return $null }; foreach($x in $d.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)){ if($x.Current.AutomationId.EndsWith('.'+$sfx)){ return $x } }; return $null }
 function CtlVal($e){ try{ return [string]$e.GetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern).Current.Value }catch{ return '' } }
-function ClickEl($e){ Pop 'click'; EnsureFront 'click' | Out-Null; $r=$e.Current.BoundingRectangle; [HK]::Click([int]($r.X+$r.Width/2),[int]($r.Y+$r.Height/2)) }
+function ClickEl($e){ $popOpen=$false; try{ foreach($pw in $R.FindAll([System.Windows.Automation.TreeScope]::Children,(New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ClassNameProperty,'QComboBoxPrivateContainer')))){ $pb=$pw.Current.BoundingRectangle; if($pb.Width -gt 0 -and $pb.Height -gt 0 -and -not $pw.Current.IsOffscreen){ $popOpen=$true } } }catch{}; if(-not $popOpen){ Pop 'click'; EnsureFront 'click' | Out-Null }; $r=$e.Current.BoundingRectangle; [HK]::Click([int]($r.X+$r.Width/2),[int]($r.Y+$r.Height/2)) }   # 26 Dec 2026: while a combo drop-down is open, skip the popup check (its updater check makes LiveUpdate the foreground) and do not re-activate StreamFab, which closes the drop-down before the click; subtitle ticks were lost that way
 function PopupItems { $res=@(); foreach($p in $R.FindAll([System.Windows.Automation.TreeScope]::Children,(New-Object System.Windows.Automation.PropertyCondition($UA::ClassNameProperty,'QComboBoxPrivateContainer')))){ foreach($i in $p.FindAll([System.Windows.Automation.TreeScope]::Descendants,(New-Object System.Windows.Automation.PropertyCondition($UA::ControlTypeProperty,[System.Windows.Automation.ControlType]::ListItem)))){ $b=$i.Current.BoundingRectangle; if($b.Width -gt 0 -and $b.Height -gt 0 -and -not $i.Current.IsOffscreen){ $res+=$i } } }; return $res }
 function OpenCombo($cb){ for($t=0;$t -lt 3;$t++){ ClickEl $cb; for($w=0;$w -lt 8;$w++){ Start-Sleep -Milliseconds 400; $it=@(PopupItems); if($it.Count -gt 0){ return $it } } }; return @() }
 function CloseCombo { $e=DlgCtl 'labelDownloadSettings'; if($e){ ClickEl $e }; Start-Sleep -Milliseconds 600 }
@@ -162,6 +162,7 @@ function TickAll($sfx,$what){
   $n=0; $on=0
   foreach($i in $items){ $st=TogState $i; if($st -eq 'n/a'){ continue }; $n++
     for($k=0;$k -lt 3 -and $st -ne 'On';$k++){ ClickEl $i; Start-Sleep -Milliseconds 700; $st=TogState $i }
+    if($st -ne 'On'){ try{ $tp=$i.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern); $tp.Toggle(); Start-Sleep -Milliseconds 700; $st=TogState $i; if($st -eq 'On'){ L "ep $Ep : $what track '$($i.Current.Name)' ticked with UI Automation Toggle (mouse click did not tick it)" } }catch{ L "ep $Ep : $what Toggle fallback error: $($_.Exception.Message)" } }   # 26 Dec 2026 subtitle fix
     if($st -eq 'On'){ $on++ } }
   CloseCombo
   $cb=DlgCtl $sfx; $v=CtlVal $cb

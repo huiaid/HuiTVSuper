@@ -9,6 +9,7 @@ Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type -AssemblyName System.Drawing
 Add-Type -TypeDefinition @'
 using System;using System.Text;using System.Collections.Generic;using System.Runtime.InteropServices;
+public class HKUMin{ [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h); }
 public class HKU{
  public struct RECT{public int L,T,R,B;}
  public delegate bool EP(IntPtr h,IntPtr l);
@@ -55,6 +56,7 @@ $suPids=@(Get-Process StreamUpdate -EA SilentlyContinue | ForEach-Object { $_.Id
 $dlgs=@([HKU]::All() | Where-Object { ($suPids -contains [int]$_.Pid) -or $_.Title -eq 'LiveUpdate' } | Where-Object { ($_.R.R-$_.R.L) -gt 50 -and ($_.R.B-$_.R.T) -gt 50 })
 $done=0
 foreach($w in $dlgs){
+  $updH=[IntPtr]$w.H   # 26 Dec 2026: $w gets overwritten later because $W (dialog width) is the same variable
   $pn=try{ (Get-Process -Id $w.Pid -ErrorAction Stop).ProcessName }catch{ '?' }
   if($pn -notin 'StreamUpdate','StreamFab64'){ continue }   # a window titled LiveUpdate must belong to the StreamFab updater
   $how=$null
@@ -66,7 +68,8 @@ foreach($w in $dlgs){
         try{ $btn.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); $how='UIA invoke' }catch{
           $rc=$btn.Current.BoundingRectangle; if($rc.Width -gt 0){ [HKU]::SetForegroundWindow($w.H) | Out-Null; Start-Sleep -Milliseconds 300; [HKU]::Click([int]($rc.X+$rc.Width/2),[int]($rc.Y+$rc.Height/2)); $how='UIA rect click' } } } } }catch{}
   # 2) fallback: Windows OCR of the dialog, click the text "Skip this version" only
-  if(-not $how){
+  # 26 Dec 2026: do not bring a minimized LiveUpdate back to the foreground just to OCR it; that stole focus from StreamFab.
+  if(-not $how -and -not [HKUMin]::IsIconic($updH)){
     try{ [HKU]::SetForegroundWindow($w.H) | Out-Null; Start-Sleep -Milliseconds 400
       $W=$w.R.R-$w.R.L; $Hh=$w.R.B-$w.R.T; $png=Join-Path $env:TEMP 'hktv-updater-now.png'
       $bmp=New-Object System.Drawing.Bitmap $W,$Hh; $g=[System.Drawing.Graphics]::FromImage($bmp); $g.CopyFromScreen($w.R.L,$w.R.T,0,0,$bmp.Size); $bmp.Save($png); $g.Dispose(); $bmp.Dispose()
@@ -78,8 +81,24 @@ foreach($w in $dlgs){
           if($Probe){ L "UPDATER probe: found 'Skip this version' by OCR in $pn '$($w.Title)'"; $done++; $how='probe'; break }
           [HKU]::Click($w.R.L+[int](([int]$p[0]+[int]$p[2])/2),$w.R.T+[int](([int]$p[1]+[int]$p[3])/2)); $how='OCR click'; break } }
     }catch{} }
+  # 26 Dec 2026: this LiveUpdate build (7.0.6.2 -> 7.0.6.4) has only Update Now and Cancel. It kept taking the foreground and
+  # the subtitle tick in the download dialog failed (offered 1, ticked 0). Without pressing Update Now, Cancel or X, minimize it
+  # with its own minimize button (UI Automation InvokePattern only, no mouse) so StreamFab keeps focus. Never Update Now / Cancel.
+  if(-not $how -and -not $Probe){
+    try{
+      $wh=[HKUMin]::IsIconic($updH)
+      if($wh){ $how='already minimized' } else {
+        $ae2=[System.Windows.Automation.AutomationElement]::FromHandle($updH); $mb=$null
+        if($ae2){ foreach($b in $ae2.FindAll([System.Windows.Automation.TreeScope]::Descendants,(New-Object System.Windows.Automation.PropertyCondition([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Button)))){ if($b.Current.AutomationId -like '*pushButton_min'){ $mb=$b; break } } }
+        if($mb){ $mb.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep -Milliseconds 800; if([HKUMin]::IsIconic($updH)){ $how='minimized' } }
+      }
+    }catch{ L "UPDATER minimize error: $($_.Exception.Message)" }
+    if($how -eq 'minimized'){ L "UPDATER dialog present ($pn '$($w.Title)') with no 'Skip this version' button: minimized it with its minimize button (never Update Now / Cancel)" }
+    elseif($how -eq 'already minimized'){ }
+  }
   if($how -eq 'probe'){ continue }
-  if($how){ $done++; L "UPDATER dialog: clicked 'Skip this version' ($how) in $pn '$($w.Title)' (Angus rule 11 Dec 2026: never Update Now / Cancel)"; Start-Sleep -Milliseconds 800 }
+  if($how -and $how -notin 'minimized','already minimized'){ $done++; L "UPDATER dialog: clicked 'Skip this version' ($how) in $pn '$($w.Title)' (Angus rule 11 Dec 2026: never Update Now / Cancel)"; Start-Sleep -Milliseconds 800 }
+  elseif($how -in 'minimized','already minimized'){ }   # already logged, or silent when it was already minimized
   else { L "UPDATER dialog present ($pn '$($w.Title)') but the 'Skip this version' button was not found; left alone (never Update Now / Cancel)" }
 }
 Write-Output $done

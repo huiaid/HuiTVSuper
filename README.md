@@ -52,7 +52,7 @@ mac-mini/tesla/             Tesla Fleet API OAuth callback helper
 | `HKTV-Login.ps1` | myTV SUPER sign-in helper in StreamFab's browser. `-DetectOnly` (read-only), `-LoginTest`, `-Relogin` (only if signed out). Reads the login from Windows Credential Manager `HKTV-myTVSUPER`. |
 | `HKTV-Popups.ps1` | Closes stray pop-up windows by close / X / Later / Skip only. Never accepts, installs, updates or signs in. |
 | `HKTV-Overlay.ps1` | Closes full-page ad overlays (關閉 / Close / X). Never clicks 開啟. `-Probe` reports only. |
-| `HKTV-Updater.ps1` | If the StreamFab Updater dialog appears, clicks only "Skip this version". `-Probe` reports only. |
+| `HKTV-Updater.ps1` | If the StreamFab Updater dialog appears, clicks only "Skip this version". If that button is missing, minimizes the dialog instead. `-Probe` reports only. |
 | `HKTV-Watch.ps1` | Early (10 Dec) queue watcher, replaced by HKTV-Batch.ps1. Kept for history. |
 | `Save-MyTVSuper-Cred.ps1` | Asks Angus for the myTV SUPER login and saves it as Credential Manager generic credential `HKTV-myTVSUPER`. Run with `powershell -ExecutionPolicy Bypass -File`. |
 | `ProgramData-HKTV/FlyVPN-Control.ps1` | Live FlyVPN helper (v5): `-Action Connect \| Disconnect \| Status \| Diagnose`. Connect/Disconnect/Diagnose run elevated through the "HKTV VPN ..." tasks. |
@@ -200,10 +200,12 @@ The task XML names Angus's Windows account by its SID. On a new laptop or a new 
 ## Key rules for StreamFab batches
 
 - Highest resolution offered, every audio language, every subtitle track. A show that offers no subtitles is not an error.
+- Subtitle fix (26 Dec 2026, 一周星星 ep 21): `HKTV-Next.ps1` no longer runs the pop-up check or re-activates StreamFab while a combo drop-down is open. That check let the LiveUpdate window take the foreground, and bringing StreamFab back closed the drop-down before the subtitle item was clicked, so the offered subtitle stayed unticked (combo 'None', start code 8). If a mouse click still leaves a track unticked, it tries UI Automation Toggle once.
 - After any myTV SUPER sign-in, pick the "Yau Pung" profile.
 - Mute the laptop before downloading and check it stays muted. When all downloads are done: quit StreamFab and unmute to 30%.
 - FlyVPN on a Hong Kong Residential server, unless the public IP is already Hong Kong. Disconnect FlyVPN at the end only if the batch itself connected it.
 - One batch at a time. On the StreamFab Updater dialog click "Skip this version", never Update Now or Cancel. Close ad overlays with 關閉 / X, never 開啟.
+- LiveUpdate with no "Skip this version" button (26 Dec 2026, 7.0.6.2 to 7.0.6.4 offers only Update Now and Cancel): `HKTV-Updater.ps1` minimizes it with its own minimize button and does not bring a minimized LiveUpdate back to the foreground for OCR. It never presses Update Now, Cancel or the X.
 - Every download goes into its own show folder: `\\HuiNAS\Movies\HKTV\DRM MPD\<show title>\`.
 - At wrap-up, a **drama** (myTV SUPER `main_cat` 劇集) has its episodes renamed to `01.mp4`, `02.mp4`… (3 digits if over 99 episodes) (since 16 Dec 2026 11:01 PM PT shows are renamed too, see below), then is filed to `\\HuiNAS\TVSeries\<prod_year>\<title>`. " <year>" is added to the folder name only when other versions exist (same title folder anywhere on TVSeries, more than one myTV SUPER programme with that title, or the check fails). If the target exists or the page/year is unclear, nothing is moved and a warning is logged.
 - ~~Shows that are not dramas keep their original StreamFab names and stay in `DRM MPD\<show title>\`. If the category cannot be read, the rename is skipped with a warning. `-RenameFolder` is a manual override.~~ Superseded 16 Dec 2026 11:01 PM PT.
