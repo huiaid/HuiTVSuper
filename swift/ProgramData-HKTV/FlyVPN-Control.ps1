@@ -1,5 +1,5 @@
 <#
- FlyVPN-Control.ps1 v5  -  HKTV helper for Angus-SWIFT (IT Lead, 10 Dec 2026)
+ FlyVPN-Control.ps1 v6  -  HKTV helper for Angus-SWIFT (IT Lead, 10 Dec 2026; updated 28 Dec 2026)
  Usage:  -Action Connect | Disconnect | Status | Diagnose
  Connect/Disconnect/Diagnose need admin (run via the "HKTV VPN ..." scheduled tasks). Status works without admin.
  v2: FlyVPN's sciter UI exposes no UI Automation children, even elevated, so the window is read with Windows'
@@ -7,8 +7,13 @@
  v3: before EVERY click: hide Norton toasters, make FlyVPN topmost + foreground, confirm it is foreground and is
      the window under the pointer; real mouse move + hover + slower press; after Connect, OCR confirms the status
      changed (re-click once, then double-click the row); fixed #160 search; failures record who was in front.
-     v4: fixed hit-test string split (regex bug that made every click look blocked); hit-test is now advisory when FlyVPN is foreground.
+ v4: fixed hit-test string split (regex bug that made every click look blocked); hit-test is now advisory when FlyVPN is foreground.
      If the public IP is already Hong Kong without the VPN (laptop is in HK), Connect does nothing.
+ v5: Close-FlyMain hands foreground off to desktop shell; UAC-safe startup (no relaunch when already running); BitBlt capture fallback.
+ v6 (28 Dec 2026): Residential-only Hong Kong connection with full up/down mouse-wheel scrolling across the Hong Kong
+     server list. Skips rows marked "Under maintenance" or "Timeout", never falls back to non-residential servers,
+     dismisses modal "The server is under maintenance" prompts cleanly, fixes OCR space-in-number parsing (e.g. "#1 54"),
+     and clears the search box cleanly before typing or scrolling.
  Output: C:\ProgramData\HKTV\FlyVPN-Control.log  and  C:\ProgramData\HKTV\vpn-status.json
 #>
 [CmdletBinding()]
@@ -26,14 +31,20 @@ $DiagDir    = Join-Path $Base 'diag'
 $WorkDir    = Join-Path $DiagDir 'work'
 $FlyExe     = 'C:\Program Files (x86)\FlyVPN\FlyVPN.exe'
 $PS51       = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
-$FallbackServer = '160'
-$MaxAttempts = 6
+$MaxAttempts    = 12
+$ScrollNotches  = 7
+$MaxUpSteps     = 65
+$MaxDownSteps   = 80
 # Window-relative layout (fractions of the FlyVPN main window; measured 10 Dec 2026 on 2087x1525 px window)
-$L_Connect  = @(0.8716, 0.9161)   # Connect / Disconnect button
-$L_Refresh  = @(0.8927, 0.1284)   # re-measure latency icon
-$L_Search   = @(0.4454, 0.0564)   # search box
-$L_ListLeft = 0.33                # server list starts right of this
-$L_Status   = @(0.33, 0.88, 0.75, 0.98)   # status text area (x1,y1,x2,y2) - "Disconnected"/"Connected"
+$L_Connect     = @(0.8716, 0.9161)   # Connect / Disconnect button
+$L_Refresh     = @(0.8927, 0.1284)   # re-measure latency icon
+$L_Search      = @(0.4454, 0.0564)   # search box
+$L_SearchClear = @(0.5320, 0.0564)   # clear 'x' inside search pill when text is present
+$L_ListScroll  = @(0.6200, 0.5000)   # center of server list pane for mouse-wheel scrolling
+$L_PromptOk    = @(0.6900, 0.6100)   # fallback OK button on modal Prompt dialog
+$L_PromptClose = @(0.7300, 0.3800)   # fallback 'x' close button on modal Prompt dialog
+$L_ListLeft    = 0.33                # server list starts right of this
+$L_Status      = @(0.33, 0.88, 0.75, 0.98)   # status text area (x1,y1,x2,y2) - "Disconnected"/"Connected"
 
 function Write-Log([string]$m) {
   $line = '{0:yyyy-MM-dd HH:mm:ss} [{1}] {2}' -f (Get-Date), $Action, $m
@@ -132,27 +143,45 @@ function Get-Ocr([string]$png) {
 # Pure parser: OCR lines of a main-window screenshot (W x H px) -> server rows
 function ConvertFrom-OcrList($lines, [int]$W, [int]$H) {
   $listX = $W * $L_ListLeft
-  $titles = @($lines | Where-Object { $_.X1 -gt $listX -and $_.Text -match '(?i)hong\s*kong\s*[#\W]?\s*(\d{1,4})\b' })
+  $titles = @($lines | Where-Object { $_.X1 -gt $listX -and $_.Y1 -gt ($H * 0.14) -and $_.Y2 -lt ($H * 0.88) -and $_.Text -match '(?i)hong\s*kong\s*[#\W]?\s*(\d(?:\s*\d){0,3})\b' } | Sort-Object Y1)
   @(foreach ($t in $titles) {
-      [void]($t.Text -match '(?i)hong\s*kong\s*[#\W]?\s*(\d{1,4})\b'); $num = $Matches[1]
-      $same = @($lines | Where-Object { $_.X1 -gt $listX -and [math]::Abs($_.CY - $t.CY) -le 22 })
+      [void]($t.Text -match '(?i)hong\s*kong\s*[#\W]?\s*(\d(?:\s*\d){0,3})\b')
+      $num = ($Matches[1] -replace '\s', '')
+      $tcy = $t.CY
+      $same = @($lines | Where-Object { $_.X1 -gt $listX -and [math]::Abs($_.CY - $tcy) -le 22 })
       $rowText = ($same | Sort-Object X1 | ForEach-Object Text) -join ' | '
       $ping = $null; if ($rowText -match '(\d{1,5})\s*m\s*s\b') { $ping = [int]$Matches[1] }
-      [pscustomobject]@{ Server = $num; Ping = $ping; Residential = [bool]($rowText -match '(?i)resid'); Testing = [bool]($rowText -match '(?i)test')
-        ClickX = [int](($t.X1 + $t.X2) / 2); ClickY = [int]$t.CY; Text = $rowText }
+      $maint = [bool]($rowText -match '(?i)mainten|under\s*m')
+      $to    = [bool]($rowText -match '(?i)time\s*out|timed\s*out')
+      [pscustomobject]@{
+        Server      = $num
+        Ping        = $ping
+        Residential = [bool]($rowText -match '(?i)resid')
+        Testing     = [bool]($rowText -match '(?i)test')
+        Maintenance = $maint
+        Timeout     = $to
+        Available   = ((-not $maint) -and (-not $to))
+        ClickX      = [int](($t.X1 + $t.X2) / 2)
+        ClickY      = [int]$t.CY
+        Text        = $rowText
+      }
     })
 }
+function Test-PromptLines($lines, [int]$W, [int]$H) {
+  foreach ($l in $lines) {
+    if ($l.Text -match '(?i)the\s+server\s+is\s+under\s+maintenance|please\s+choose\s+another|server\s+is\s+busy|failed\s+to\s+connect|connection\s+failed') { return $true }
+    if ($l.Text -match '^(?i)prompt$' -and $l.X1 -gt ($W * 0.35) -and $l.X2 -lt ($W * 0.65) -and $l.Y1 -gt ($H * 0.30) -and $l.Y2 -lt ($H * 0.50)) { return $true }
+  }
+  return $false
+}
 function Select-Candidates($rows) {
-  # 26 Dec 2026: residential servers can be listed with no latency (#154, #164). Try those before the #160 fallback,
-  # then other visible Hong Kong servers, instead of stopping after one failed fallback search.
-  $res = @($rows | Where-Object { $_.Residential -and $null -ne $_.Ping } | Sort-Object Ping)
+  # 28 Dec 2026 (Angus): Hong Kong RESIDENTIAL servers ONLY. Never fall back to non-residential servers.
+  # Skip any server marked Under maintenance or Timeout. Prefer lowest measured ping, then unmeasured residential.
   $seen = @{}; $list = [Collections.Generic.List[object]]::new()
-  foreach ($r in $res) { if (-not $seen[$r.Server]) { $seen[$r.Server] = 1; $list.Add($r) } }
-  foreach ($r in @($rows | Where-Object { $_.Residential -and $null -eq $_.Ping })) {
+  foreach ($r in @($rows | Where-Object { $_.Residential -and $_.Available -and $null -ne $_.Ping } | Sort-Object Ping)) {
     if (-not $seen[$r.Server]) { $seen[$r.Server] = 1; $list.Add($r) }
   }
-  if (-not $seen[$FallbackServer]) { $list.Add([pscustomobject]@{ Server = $FallbackServer; Ping = $null; Residential = $true; Fallback = $true }) }
-  foreach ($r in @($rows | Where-Object { -not $_.Residential -and $null -ne $_.Ping } | Sort-Object Ping)) {
+  foreach ($r in @($rows | Where-Object { $_.Residential -and $_.Available -and $null -eq $_.Ping })) {
     if (-not $seen[$r.Server]) { $seen[$r.Server] = 1; $list.Add($r) }
   }
   $list
@@ -162,13 +191,12 @@ if ($SelfTest -eq 'OcrList') {
   Add-Type -AssemblyName System.Drawing
   $img = [System.Drawing.Image]::FromFile($ImagePath); $W = $img.Width; $H = $img.Height; $img.Dispose()
   $lines = Get-Ocr $ImagePath
-  "OCR lines: $($lines.Count)  image: $($W)x$($H)"
+  "OCR lines: $($lines.Count)  image: $($W)x$($H)  prompt: $(Test-PromptLines $lines $W $H)"
   $st = @($lines | Where-Object { $_.X1 -gt $W * $L_Status[0] -and $_.X2 -lt $W * $L_Status[2] -and $_.Y1 -gt $H * $L_Status[1] -and $_.Y2 -lt $H * $L_Status[3] } | ForEach-Object Text) -join ' '
   "status text: $st"
   $rows = ConvertFrom-OcrList $lines $W $H
-  $rows | Format-Table Server, Ping, Residential, Testing, ClickX, ClickY, Text -AutoSize | Out-String -Width 220
-  'Candidate order: ' + ((Select-Candidates $rows | ForEach-Object { "#$($_.Server)" + $(if ($_.Fallback) { '(fallback)' } else { "($($_.Ping)ms)" }) }) -join ', ')
-  'Connect button at: ' + [int]($W * $L_Connect[0]) + ',' + [int]($H * $L_Connect[1]) + '   refresh: ' + [int]($W * $L_Refresh[0]) + ',' + [int]($H * $L_Refresh[1]) + '   search: ' + [int]($W * $L_Search[0]) + ',' + [int]($H * $L_Search[1])
+  $rows | Format-Table Server, Ping, Residential, Maintenance, Timeout, Available, ClickX, ClickY, Text -AutoSize | Out-String -Width 240
+  'Residential candidates: ' + ((Select-Candidates $rows | ForEach-Object { "#$($_.Server)(" + $(if ($null -ne $_.Ping) { "$($_.Ping)ms" } else { 'unmeasured' }) + ')' }) -join ', ')
   return
 }
 
@@ -261,6 +289,10 @@ public static class HkU {
     System.Threading.Thread.Sleep(300);
     mouse_event(2, 0, 0, 0, IntPtr.Zero); System.Threading.Thread.Sleep(70); mouse_event(4, 0, 0, 0, IntPtr.Zero);
     if (dbl) { System.Threading.Thread.Sleep(110); mouse_event(2, 0, 0, 0, IntPtr.Zero); System.Threading.Thread.Sleep(70); mouse_event(4, 0, 0, 0, IntPtr.Zero); } }
+  public static void Wheel(int x, int y, int notches) {
+    SetCursorPos(x, y); System.Threading.Thread.Sleep(60);
+    int dir = notches >= 0 ? 1 : -1; int steps = Math.Abs(notches);
+    for (int i = 0; i < steps; i++) { mouse_event(0x0800, 0, 0, dir * 120, IntPtr.Zero); System.Threading.Thread.Sleep(45); } }
 }
 "@
 [void][HkU]::SetProcessDpiAwarenessContext([IntPtr](-4))   # per-monitor v2: window rects and clicks in physical pixels
@@ -347,13 +379,13 @@ function Ready-Click([int]$x, [int]$y) {
     Hide-Toasters
     $m = Get-Main
     if (-not $m) { $m = Open-FlyMain; if (-not $m) { return $false } }
-    [HkU]::Topmost($m.H, $true); [HkU]::Front($m.H); Start-Sleep -Milliseconds 400
+    [HkU]::Topmost($m.H, $true); [HkU]::Front($m.H); Start-Sleep -Milliseconds 350
     $fg = [HkU]::GetForegroundWindow(); $hit = ([HkU]::Hit($x, $y)).Split('|')
     $fgOk = ($fg -eq $m.H)
     if ($fgOk -and [int]$hit[0] -eq $flyPid) { return $true }
     $note = "foreground=$(Get-ProcName ([HkU]::Pid($fg)))/$([HkU]::Cls($fg)); under pointer=$(Get-ProcName ([int]$hit[0]))/$($hit[1]) (raw $($hit -join '|'))"
     Write-Log "not ready (try $i): $note"
-    Start-Sleep -Milliseconds 600
+    Start-Sleep -Milliseconds 500
   }
   if ($fgOk) { Write-Log "proceeding: FlyVPN is foreground, hit-test is advisory only"; return $true }
   return $false
@@ -364,6 +396,39 @@ function Click-At([int]$x, [int]$y, [switch]$Double) {
 }
 function Click-Rel($w, $frac, [switch]$Double) { $w = Get-Main; if (-not $w) { return $false }; Click-At ([int]($w.L + $w.W * $frac[0])) ([int]($w.T + $w.Hh * $frac[1])) -Double:$Double }
 function Click-Img($w, [int]$x, [int]$y, [switch]$Double) { $w = Get-Main; if (-not $w) { return $false }; Click-At ($w.L + $x) ($w.T + $y) -Double:$Double }
+function Scroll-List($w, [int]$notches) {
+  $w = Get-Main; if (-not $w) { return $false }
+  $x = [int]($w.L + $w.W * $L_ListScroll[0]); $y = [int]($w.T + $w.Hh * $L_ListScroll[1])
+  if (-not (Ready-Click $x $y)) { Write-Log "scroll skipped: FlyVPN not foreground"; return $false }
+  [HkU]::Wheel($x, $y, $notches)
+  Start-Sleep -Milliseconds 450
+  return $true
+}
+function Dismiss-Prompt($m, $lines = $null) {
+  if (-not $m) { $m = Get-Main }; if (-not $m) { return $false }
+  if ($null -eq $lines) { $lines = Read-Window $m }
+  if (-not (Test-PromptLines $lines $m.W $m.Hh)) { return $false }
+  $msg = (($lines | Where-Object { $_.Y1 -gt ($m.Hh * 0.35) -and $_.Y2 -lt ($m.Hh * 0.62) -and $_.X1 -gt ($m.W * 0.25) -and $_.X2 -lt ($m.W * 0.78) } | ForEach-Object Text) -join ' ')
+  Write-Log ("modal prompt detected: " + $msg)
+  $okBtn = $lines | Where-Object { $_.X1 -gt ($m.W * 0.55) -and $_.X2 -lt ($m.W * 0.80) -and $_.Y1 -gt ($m.Hh * 0.52) -and $_.Y2 -lt ($m.Hh * 0.72) -and $_.Text -match '^(?i)[o0]k$' } | Select-Object -First 1
+  if ($okBtn) {
+    [void](Click-Img $m ([int](($okBtn.X1 + $okBtn.X2) / 2)) ([int]$okBtn.CY))
+  } else {
+    [void](Click-Rel $m $L_PromptOk)
+  }
+  Start-Sleep -Milliseconds 600
+  $m2 = Get-Main
+  if ($m2 -and (Test-PromptLines (Read-Window $m2) $m2.W $m2.Hh)) {
+    if (Assert-FlyForeground) { [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep -Milliseconds 500 }
+  }
+  $m3 = Get-Main
+  if ($m3 -and (Test-PromptLines (Read-Window $m3) $m3.W $m3.Hh)) {
+    [void](Click-Rel $m3 $L_PromptClose)
+    Start-Sleep -Milliseconds 500
+  }
+  Write-Log 'modal prompt dismissed'
+  return $true
+}
 function Save-Diag([string]$why) {
   try {
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
@@ -435,19 +500,38 @@ function Wait-Tap([bool]$up, [int]$sec) {
   while ((Get-Date) -lt $deadline) { if (((Get-TapUp).Count -gt 0) -eq $up) { return $true }; Start-Sleep 2 }
   return $false
 }
-function Get-HkRows($m, [switch]$Refresh) {
+function Format-RowTag($r) {
+  $st = if ($r.Maintenance) { 'MAINT' } elseif ($r.Timeout) { 'TO' } elseif ($null -ne $r.Ping) { "$($r.Ping)ms" } else { '?' }
+  "#$($r.Server)=$st" + $(if ($r.Residential) { 'R' } else { '' })
+}
+function Get-HkRows($m, [switch]$Refresh, [switch]$Quiet) {
   $lines = Read-Window $m
+  if (Dismiss-Prompt $m $lines) { $lines = Read-Window $m }
   $rows = @(ConvertFrom-OcrList $lines $m.W $m.Hh)
   if ($rows.Count -eq 0) {
     $hk = $lines | Where-Object { $_.X2 -lt $m.W * $L_ListLeft -and $_.Text -match '(?i)^hong\s*kong\s*\(' } | Select-Object -First 1
-    if ($hk) { Write-Log 'selecting Hong Kong group'; Click-Img $m ([int](($hk.X1 + $hk.X2) / 2)) ([int]$hk.CY); Start-Sleep 3; $lines = Read-Window $m; $rows = @(ConvertFrom-OcrList $lines $m.W $m.Hh) }
+    if ($hk) {
+      Write-Log 'selecting Hong Kong group'
+      [void](Click-Img $m ([int](($hk.X1 + $hk.X2) / 2)) ([int]$hk.CY))
+      Start-Sleep 3
+      $lines = Read-Window $m
+      if (Dismiss-Prompt $m $lines) { $lines = Read-Window $m }
+      $rows = @(ConvertFrom-OcrList $lines $m.W $m.Hh)
+    }
   }
   if ($Refresh -and $rows.Count) {
-    Click-Rel $m $L_Refresh; Start-Sleep 6
-    $deadline = (Get-Date).AddSeconds(25)
-    do { Start-Sleep 3; $rows = @(ConvertFrom-OcrList (Read-Window $m) $m.W $m.Hh) } while ((Get-Date) -lt $deadline -and (@($rows | Where-Object Testing).Count -gt 0 -or $rows.Count -eq 0))
+    [void](Click-Rel $m $L_Refresh); Start-Sleep 5
+    $deadline = (Get-Date).AddSeconds(20)
+    do {
+      Start-Sleep 2
+      $lines = Read-Window $m
+      if (Dismiss-Prompt $m $lines) { $lines = Read-Window $m }
+      $rows = @(ConvertFrom-OcrList $lines $m.W $m.Hh)
+    } while ((Get-Date) -lt $deadline -and (@($rows | Where-Object Testing).Count -gt 0 -or $rows.Count -eq 0))
   }
-  Write-Log ('list: ' + (($rows | ForEach-Object { "#$($_.Server)=" + $(if ($null -ne $_.Ping) { "$($_.Ping)ms" } else { '?' }) + $(if ($_.Residential) { 'R' } else { '' }) }) -join ' '))
+  if (-not $Quiet) {
+    Write-Log ('list: ' + (($rows | ForEach-Object { Format-RowTag $_ }) -join ' '))
+  }
   $rows
 }
 function Assert-FlyForeground {
@@ -455,69 +539,71 @@ function Assert-FlyForeground {
   $fg = [HkU]::GetForegroundWindow()
   [bool]($m -and $fg -eq $m.H)
 }
+function Get-SearchBoxText($m) {
+  if (-not $m) { $m = Get-Main }; if (-not $m) { return '' }
+  $top = @(Read-Window $m | Where-Object { $_.Y2 -lt ($m.Hh * 0.11) -and $_.X1 -gt ($m.W * 0.28) -and $_.X2 -lt ($m.W * 0.72) })
+  (($top | ForEach-Object Text) -join ' ').Trim()
+}
+function Test-SearchEmpty([string]$txt) {
+  [string]::IsNullOrWhiteSpace($txt) -or ($txt.Trim() -match '^(?i)[QO0@9]?\s*Search$')
+}
+function Clear-SearchBox($m) {
+  $m = Get-Main; if (-not $m) { return $false }
+  $txt = Get-SearchBoxText $m
+  if (Test-SearchEmpty $txt) { return $true }
+  Write-Log ("clearing search box (currently '" + $txt + "')")
+  for ($try = 1; $try -le 2; $try++) {
+    if (-not (Click-Rel $m $L_Search)) { return $false }
+    Start-Sleep -Milliseconds 350
+    if (-not (Assert-FlyForeground)) { Write-Log 'search clear: FlyVPN lost foreground'; return $false }
+    if ($try -eq 2) {
+      # Also try clicking the clear 'x' inside the right end of the search pill
+      [void](Click-Rel $m $L_SearchClear); Start-Sleep -Milliseconds 250
+      [void](Click-Rel $m $L_Search); Start-Sleep -Milliseconds 250
+    }
+    [System.Windows.Forms.SendKeys]::SendWait('^a'); Start-Sleep -Milliseconds 150
+    [System.Windows.Forms.SendKeys]::SendWait('{BACKSPACE}'); Start-Sleep -Milliseconds 120
+    [System.Windows.Forms.SendKeys]::SendWait('{END}'); Start-Sleep -Milliseconds 80
+    1..30 | ForEach-Object { [System.Windows.Forms.SendKeys]::SendWait('{BACKSPACE}') }
+    [System.Windows.Forms.SendKeys]::SendWait('{HOME}'); Start-Sleep -Milliseconds 80
+    1..30 | ForEach-Object { [System.Windows.Forms.SendKeys]::SendWait('{DELETE}') }
+    Start-Sleep -Milliseconds 350
+    $txt = Get-SearchBoxText (Get-Main)
+    if (Test-SearchEmpty $txt) { Write-Log 'search box cleared'; return $true }
+    Write-Log ("search box still has text after clear try " + $try + ": '" + $txt + "'")
+  }
+  return $false
+}
 function Find-ByServer($m, [string]$num) {
   $pat = '(?i)hong\s*kong\s*[#\W]?\s*' + $num + '\b|#\s*' + $num + '\b'
   foreach ($text in @($num, "Hong Kong $num")) {
+    if (-not (Clear-SearchBox $m)) { Write-Log 'search aborted: could not clear search box'; return $null }
     if (-not (Click-Rel $m $L_Search)) { return $null }
-    Start-Sleep -Milliseconds 600
+    Start-Sleep -Milliseconds 400
     if (-not (Assert-FlyForeground)) { Write-Log 'search: FlyVPN lost foreground before typing; not typing'; return $null }
-    # Clear leftover search text. Ctrl+A did not clear it on 26 Dec 2026, so also send Backspace repeatedly and verify.
-    [System.Windows.Forms.SendKeys]::SendWait('^a'); Start-Sleep -Milliseconds 200
-    [System.Windows.Forms.SendKeys]::SendWait('{BACKSPACE}'); Start-Sleep -Milliseconds 150
-    1..24 | ForEach-Object { [System.Windows.Forms.SendKeys]::SendWait('{BACKSPACE}') }
-    Start-Sleep -Milliseconds 300
-    $cleared = $false
-    $probe = Get-Main
-    if ($probe) {
-      $top = @(Read-Window $probe | Where-Object { $_.Y2 -lt $probe.Hh * 0.11 -and $_.X1 -gt $probe.W * 0.30 -and $_.X2 -lt $probe.W * 0.70 })
-      $topText = (($top | ForEach-Object Text) -join ' ')
-      if ($topText -notmatch '\d') { $cleared = $true }
-      else { Write-Log ("search box still has text after clear: " + $topText) }
-    }
-    if (-not $cleared) {
-      [System.Windows.Forms.SendKeys]::SendWait('^a'); Start-Sleep -Milliseconds 150
-      1..30 | ForEach-Object { [System.Windows.Forms.SendKeys]::SendWait('{DELETE}'); [System.Windows.Forms.SendKeys]::SendWait('{BACKSPACE}') }
-      [System.Windows.Forms.SendKeys]::SendWait('{HOME}'); Start-Sleep -Milliseconds 80
-      [System.Windows.Forms.SendKeys]::SendWait('+{END}'); Start-Sleep -Milliseconds 80
-      [System.Windows.Forms.SendKeys]::SendWait('{DEL}')
-      Start-Sleep -Milliseconds 300
-      $probe = Get-Main
-      if ($probe) {
-        $top = @(Read-Window $probe | Where-Object { $_.Y2 -lt $probe.Hh * 0.11 -and $_.X1 -gt $probe.W * 0.30 -and $_.X2 -lt $probe.W * 0.70 })
-        $topText = (($top | ForEach-Object Text) -join ' ')
-        if ($topText -notmatch '\d') { $cleared = $true } else { Write-Log ("search box still not clear; not typing over '" + $topText + "'") }
-      } else { $cleared = $true }
-    }
-    if (-not $cleared) { continue }
-    [System.Windows.Forms.SendKeys]::SendWait($text); Start-Sleep -Milliseconds 2500
-    $probe = Get-Main
-    if ($probe) {
-      $top = @(Read-Window $probe | Where-Object { $_.Y2 -lt $probe.Hh * 0.11 -and $_.X1 -gt $probe.W * 0.28 -and $_.X2 -lt $probe.W * 0.72 })
-      $topText = (($top | ForEach-Object Text) -join ' ')
-      $want = ($text -replace '\s','')
-      $got = ($topText -replace '\s','')
-      if ($got -and $got -notmatch [regex]::Escape($num)) { Write-Log ("search text not verified, wanted '" + $text + "' saw '" + $topText + "'") }
-      elseif ($got -match [regex]::Escape($num)) { Write-Log ("search text verified: '" + $topText + "'") }
-      else { Write-Log ("search text not verified, wanted '" + $text + "' (search box OCR empty)") }
-    }
+    [System.Windows.Forms.SendKeys]::SendWait($text); Start-Sleep -Milliseconds 2000
     foreach ($enter in @($false, $true)) {
-      if ($enter) { if (-not (Assert-FlyForeground)) { return $null }; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep -Milliseconds 2500 }
+      if ($enter) { if (-not (Assert-FlyForeground)) { return $null }; [System.Windows.Forms.SendKeys]::SendWait('{ENTER}'); Start-Sleep -Milliseconds 2000 }
       $mm = Get-Main; if (-not $mm) { return $null }
       $lines = Read-Window $mm
-      $hit = $lines | Where-Object { $_.Text -match $pat -and $_.Y1 -gt $mm.Hh * 0.11 } | Sort-Object Y1 | Select-Object -First 1
-      if ($hit) {
-        Write-Log "search '$text'$(if ($enter) { ' +Enter' }): found '$($hit.Text)' at $([int]$hit.X1),$([int]$hit.Y1)"
-        $script:LastRowPt = @([int](($hit.X1 + $hit.X2) / 2), [int]$hit.CY)
-        if (-not (Click-Img $mm $script:LastRowPt[0] $script:LastRowPt[1])) { return $null }
+      if (Dismiss-Prompt $mm $lines) { $lines = Read-Window $mm }
+      $foundRows = @(ConvertFrom-OcrList $lines $mm.W $mm.Hh | Where-Object { $_.Server -eq $num -and $_.Residential -and $_.Available })
+      if ($foundRows.Count -gt 0) {
+        $r = $foundRows[0]
+        Write-Log "search '$text'$(if ($enter) { ' +Enter' }): found Residential #$num at $($r.ClickX),$($r.ClickY)"
+        $script:LastRowPt = @($r.ClickX, $r.ClickY)
+        if (-not (Click-Img $mm $r.ClickX $r.ClickY)) { return $null }
         Start-Sleep -Seconds 2
         return $true
       }
     }
-    Write-Log "search '$text': #$num not on screen (OCR: " + ((($lines | Select-Object -First 14 | ForEach-Object Text) -join ' / ')) + ')'
+    Write-Log "search '$text': available Residential #$num not on screen"
   }
+  [void](Clear-SearchBox (Get-Main))
   return $null
 }
 # Click Connect and confirm FlyVPN reacted (status leaves "Disconnected" within ~10 s). Re-click once, then double-click the row.
+# Immediately aborts and dismisses if a modal Prompt (e.g. "The server is under maintenance") appears.
 function Press-Connect($rowPt) {
   for ($try = 1; $try -le 3; $try++) {
     $m = Get-Main; if (-not $m) { $m = Open-FlyMain }; if (-not $m) { return $false }
@@ -530,8 +616,16 @@ function Press-Connect($rowPt) {
     $deadline = (Get-Date).AddSeconds(10); $st = ''
     while ((Get-Date) -lt $deadline) {
       if ((Get-TapUp).Count -gt 0) { return $true }
-      Start-Sleep -Milliseconds 1500
-      $m2 = Get-Main; if ($m2) { $st = Get-StatusText $m2 (Read-Window $m2) }
+      Start-Sleep -Milliseconds 1200
+      $m2 = Get-Main
+      if ($m2) {
+        $ocr = Read-Window $m2
+        if (Dismiss-Prompt $m2 $ocr) {
+          Write-Log 'Connect rejected by modal prompt; moving to next server'
+          return $false
+        }
+        $st = Get-StatusText $m2 $ocr
+      }
       if ($st -match '(?i)(?<!dis)connect|hong\s*kong\s*#|cancel') { Write-Log "press accepted (status '$st')"; return $true }
     }
     Write-Log "no reaction after click $try (status '$st')"
@@ -539,31 +633,38 @@ function Press-Connect($rowPt) {
   }
   return $false
 }
-function Connect-Server($m, $cand, $rows) {
+function Connect-Server($m, $cand, $rows, [switch]$BySearch) {
   $script:LastRowPt = $null
-  if ($cand.Fallback) {
+  if ($BySearch) {
     $f = Find-ByServer $m $cand.Server
     if (-not $f) { return $false }
   } else {
-    $row = @($rows | Where-Object Server -eq $cand.Server) | Select-Object -First 1
-    if (-not $row) { Write-Log "server #$($cand.Server) no longer on screen"; return $false }
+    $row = @($rows | Where-Object { $_.Server -eq $cand.Server -and $_.Residential -and $_.Available }) | Select-Object -First 1
+    if (-not $row) { Write-Log "Residential server #$($cand.Server) no longer available on screen"; return $false }
     $script:LastRowPt = @($row.ClickX, $row.ClickY)
     if (-not (Click-Img $m $row.ClickX $row.ClickY)) { return $false }
-    Start-Sleep -Milliseconds 1500
+    Start-Sleep -Milliseconds 1200
   }
   $m = Get-Main; if (-not $m) { Write-Log 'main window vanished'; return $false }
-  $before = Get-StatusText $m (Read-Window $m)
-  Write-Log "selected #$($cand.Server); status '$before'; clicking Connect"
+  $ocr = Read-Window $m
+  if (Dismiss-Prompt $m $ocr) { Write-Log "prompt appeared after selecting #$($cand.Server)"; return $false }
+  $before = Get-StatusText $m $ocr
+  Write-Log "selected Residential #$($cand.Server); status '$before'; clicking Connect"
   if (-not (Press-Connect $script:LastRowPt)) { Write-Log "Connect did not register for #$($cand.Server)"; return $false }
-  if (-not (Wait-Tap $true 75)) {
-    $m2 = Get-Main; $after = if ($m2) { Get-StatusText $m2 (Read-Window $m2) } else { '' }
+  if (-not (Wait-Tap $true 60)) {
+    $m2 = Get-Main
+    if ($m2) {
+      $ocr2 = Read-Window $m2
+      [void](Dismiss-Prompt $m2 $ocr2)
+      $after = Get-StatusText $m2 $ocr2
+    } else { $after = '' }
     Write-Log "TAP adapter did not come up for #$($cand.Server); status '$after'"; return $false
   }
   Start-Sleep 4
   $g = $null
   for ($i = 0; $i -lt 3; $i++) {
     $g = Get-Geo
-    if ($g -and $g.cc -eq 'HK') { Write-Log "connected #$($cand.Server): $($g.ip) $($g.country) ($($g.org))"; return $true }
+    if ($g -and $g.cc -eq 'HK') { Write-Log "connected Residential #$($cand.Server): $($g.ip) $($g.country) ($($g.org))"; return $true }
     Start-Sleep 4
   }
   Write-Log ('connected #' + $cand.Server + ' but IP is not Hong Kong: ' + $(if ($g) { "$($g.ip) $($g.cc)" } else { 'geo lookup failed' }))
@@ -573,7 +674,9 @@ function Disconnect-Ui {
   if ((Get-TapUp).Count -eq 0) { return $true }
   $m = Open-FlyMain
   if ($m) {
-    $st = Get-StatusText $m (Read-Window $m)
+    $ocr = Read-Window $m
+    [void](Dismiss-Prompt $m $ocr)
+    $st = Get-StatusText $m $ocr
     Write-Log "status '$st'; clicking Disconnect"
     [void](Click-Rel $m $L_Connect)
     if (Wait-Tap $false 12) { Close-FlyMain; return $true }
@@ -606,31 +709,134 @@ try {
       if ($s['result'] -ne 'ok') { exit 1 }
     }
     'Connect' {
-      Save-Status ([ordered]@{ result = 'running'; message = 'connecting' })
+      Save-Status ([ordered]@{ result = 'running'; message = 'connecting (scrolling HK Residential servers)' })
       if ((Get-TapUp).Count -gt 0) { Write-Log 'connected but not HK; disconnecting first'; [void](Disconnect-Ui) }
       $m = Open-FlyMain
       if (-not $m) { Save-Diag 'main window not found'; throw 'FlyVPN main window not found' }
+      [void](Dismiss-Prompt $m)
+      [void](Clear-SearchBox $m)
       $rows = Get-HkRows $m -Refresh
-      $cands = @(Select-Candidates $rows)
-      Write-Log ('candidates: ' + (($cands | ForEach-Object { "#$($_.Server)" + $(if ($_.Fallback) { '(fallback)' } else { "($($_.Ping)ms)" }) }) -join ', '))
-      $done = $false; $n = 0; $used = $null
-      $fb = $cands | Where-Object { $_.Fallback } | Select-Object -First 1
-      foreach ($c in $cands) {
-        if ($n -ge $MaxAttempts) { break }
-        # last-attempt override to the single fallback removed 26 Dec 2026; candidates already include fallback and other HK servers
-        $n++
-        Write-Log "attempt $n of $($MaxAttempts): #$($c.Server)"
-        $m = Get-Main; if (-not $m) { $m = Open-FlyMain }
-        if (Connect-Server $m $c $rows) { $done = $true; $used = $c; break }
-        Save-Diag "attempt $n failed (#$($c.Server))"
-        [void](Disconnect-Ui)
-        $m = Open-FlyMain; if ($m) { $rows = Get-HkRows $m }
-        # 26 Dec 2026: keep trying the remaining Hong Kong candidates after the fallback fails
+
+      $script:tried = @{}
+      $script:seenAll = @{}
+      $script:seenRes = @{}
+      $script:unmeasuredRes = [Collections.Generic.List[object]]::new()
+      $script:unmeasuredSet = @{}
+      $done = $false; $script:n = 0; $used = $null
+
+      function Record-And-TryVisible($win, $curRows) {
+        foreach ($r in @($curRows)) {
+          if (-not $r -or -not ($r.PSObject.Properties.Name -contains 'Server') -or [string]::IsNullOrEmpty($r.Server)) { continue }
+          $script:seenAll[$r.Server] = (Format-RowTag $r)
+          if ($r.Residential) {
+            $script:seenRes[$r.Server] = (Format-RowTag $r)
+            if ($r.Available -and $null -eq $r.Ping -and -not $script:unmeasuredSet[$r.Server]) {
+              $script:unmeasuredSet[$r.Server] = 1
+              $script:unmeasuredRes.Add($r)
+            }
+          }
+        }
+        $availPing = @($curRows | Where-Object { $_ -and ($_.PSObject.Properties.Name -contains 'Server') -and $_.Server -and $_.Residential -and $_.Available -and $null -ne $_.Ping -and -not $script:tried[$_.Server] } | Sort-Object Ping)
+        foreach ($c in $availPing) {
+          if ($script:n -ge $MaxAttempts) { return $null }
+          $script:n++
+          $script:tried[$c.Server] = 1
+          Write-Log "attempt $($script:n) of $($MaxAttempts): Residential #$($c.Server) ($($c.Ping)ms)"
+          $wNow = Get-Main; if (-not $wNow) { $wNow = Open-FlyMain }
+          if (Connect-Server $wNow $c $curRows) { return $c }
+          Save-Diag "attempt $($script:n) failed (Residential #$($c.Server))"
+          if ((Get-TapUp).Count -gt 0) { [void](Disconnect-Ui) }
+          $wNow = Open-FlyMain
+          if ($wNow) { [void](Dismiss-Prompt $wNow); $curRows = Get-HkRows $wNow -Quiet }
+        }
+        return $null
       }
-      if ($done) { Save-State ([pscustomobject]@{ server = $used.Server; ping = $used.Ping; connectedAt = (Get-Date).ToString('s') }) }
+
+      # Phase 0: check current viewport
+      $used = Record-And-TryVisible $m $rows
+      if ($used) { $done = $true }
+
+      # Phase 1: scroll UP to the top of the Hong Kong list, checking every viewport
+      if (-not $done -and $script:n -lt $MaxAttempts) {
+        Write-Log 'scrolling UP to scan Hong Kong Residential servers toward top of list'
+        $sameCount = 0
+        for ($step = 1; $step -le $MaxUpSteps; $step++) {
+          $sig = ($rows | ForEach-Object Server) -join ','
+          if (-not (Scroll-List $m $ScrollNotches)) { break }
+          $m = Get-Main; if (-not $m) { $m = Open-FlyMain }; if (-not $m) { break }
+          $rows = Get-HkRows $m -Quiet
+          $sig2 = ($rows | ForEach-Object Server) -join ','
+          if ($sig2 -eq $sig) {
+            $sameCount++
+            if ($sameCount -ge 2) { Write-Log "reached top of Hong Kong list after $step up-scroll(s)"; break }
+            continue
+          }
+          $sameCount = 0
+          $resOnPage = @($rows | Where-Object { $_.Residential -and $_.Available })
+          if ($resOnPage.Count -gt 0) {
+            Write-Log ("up step $($step): " + (($rows | ForEach-Object { Format-RowTag $_ }) -join ' '))
+          }
+          $used = Record-And-TryVisible $m $rows
+          if ($used) { $done = $true; break }
+          if ($script:n -ge $MaxAttempts) { break }
+        }
+      }
+
+      # Phase 2: scroll DOWN from top to bottom of the Hong Kong list, checking every viewport
+      if (-not $done -and $script:n -lt $MaxAttempts) {
+        Write-Log 'scrolling DOWN to scan Hong Kong Residential servers through bottom of list'
+        $sameCount = 0
+        for ($step = 1; $step -le $MaxDownSteps; $step++) {
+          $sig = ($rows | ForEach-Object Server) -join ','
+          if (-not (Scroll-List $m (-$ScrollNotches))) { break }
+          $m = Get-Main; if (-not $m) { $m = Open-FlyMain }; if (-not $m) { break }
+          $rows = Get-HkRows $m -Quiet
+          $sig2 = ($rows | ForEach-Object Server) -join ','
+          if ($sig2 -eq $sig) {
+            $sameCount++
+            if ($sameCount -ge 2) { Write-Log "reached bottom of Hong Kong list after $step down-scroll(s)"; break }
+            continue
+          }
+          $sameCount = 0
+          $resOnPage = @($rows | Where-Object { $_.Residential -and $_.Available })
+          if ($resOnPage.Count -gt 0) {
+            Write-Log ("down step $($step): " + (($rows | ForEach-Object { Format-RowTag $_ }) -join ' '))
+          }
+          $used = Record-And-TryVisible $m $rows
+          if ($used) { $done = $true; break }
+          if ($script:n -ge $MaxAttempts) { break }
+        }
+      }
+
+      # Phase 3: if no measured-ping Residential server connected, try any unmeasured (non-Timeout, non-Maintenance) Residential servers found
+      if (-not $done -and $script:n -lt $MaxAttempts -and $script:unmeasuredRes.Count -gt 0) {
+        Write-Log "trying $($script:unmeasuredRes.Count) unmeasured Residential server(s) via search"
+        foreach ($c in $script:unmeasuredRes) {
+          if ($script:n -ge $MaxAttempts) { break }
+          if ($script:tried[$c.Server]) { continue }
+          $script:n++
+          $script:tried[$c.Server] = 1
+          Write-Log "attempt $($script:n) of $($MaxAttempts): unmeasured Residential #$($c.Server)"
+          $m = Get-Main; if (-not $m) { $m = Open-FlyMain }
+          if (Connect-Server $m $c @() -BySearch) { $done = $true; $used = $c; break }
+          Save-Diag "attempt $($script:n) failed (unmeasured Residential #$($c.Server))"
+          if ((Get-TapUp).Count -gt 0) { [void](Disconnect-Ui) }
+          $m = Open-FlyMain
+          if ($m) { [void](Dismiss-Prompt $m); [void](Clear-SearchBox $m) }
+        }
+      }
+
+      Write-Log "scan summary: $($script:seenAll.Count) unique HK servers seen, $($script:seenRes.Count) Residential seen, $($script:n) connection attempt(s)"
+      if ($done) { Save-State ([pscustomobject]@{ server = $used.Server; ping = $used.Ping; residential = $true; connectedAt = (Get-Date).ToString('s') }) }
       $s = Get-NetSnapshot
       $s['result'] = if ($done -and $s.connected -and $s.hongKong) { 'ok' } else { 'failed' }
-      $s['message'] = if ($s['result'] -eq 'ok') { "connected #$($used.Server)" } else { "could not connect after $n attempt(s); see log and $DiagDir" }
+      $s['message'] = if ($s['result'] -eq 'ok') {
+        "connected Residential #$($used.Server)"
+      } elseif ($script:n -eq 0) {
+        "no available Hong Kong Residential server found (scanned $($script:seenAll.Count) HK servers, $($script:seenRes.Count) residential, all under maintenance or timeout)"
+      } else {
+        "could not connect to any Hong Kong Residential server after $($script:n) attempt(s) (scanned $($script:seenAll.Count) HK servers, $($script:seenRes.Count) residential); see log and $DiagDir"
+      }
       Write-Log "connect result: $($s['result']) - $($s['message'])"
       Save-Status $s
       Close-FlyMain
@@ -651,5 +857,3 @@ try {
   try { $mutex.ReleaseMutex() } catch {}
   Remove-Item (Join-Path $WorkDir 'now.png') -Force -ErrorAction SilentlyContinue
 }
-
-
