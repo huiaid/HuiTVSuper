@@ -1,7 +1,9 @@
 ﻿# ViuTV-Status.ps1 - IT Lead, 16 Dec 2026
 # Read-only status writer for a registered ViuTV StreamFab batch. Run by scheduled task "ViuTV status" every 4 min
 # (only while a batch is registered). Writes C:\Users\Angus Hui\Scripts\ViuTV-Batch\ViuTV-batch-status.json and mirrors it to
-# U:\TMP\ViuTV-batch-status.json (\\HuiNAS\Backup\TMP; Mac mini /Volumes/Backup/TMP) for the Mac mini ViuTV watcher.
+# \\HuiNAS\Backup\TMP\ViuTV-batch-status.json by UNC (Mac mini /private/tmp/viutv-backup-mnt/TMP) for the Mac mini ViuTV watcher.
+# 29 Dec 2026 (Angus 8:41 AM PT "Yes, fix both"): UNC first, U:\TMP only as fallback; if neither works, log an ERROR and exit 3
+# (before, a missing U: was logged as nas=False and the script still exited 0, so clears never reached the NAS).
 # Sources (read-only, opened shared): StreamFab.log (status transitions, slot_checkAndStart url+id, sig_downloadFinished with
 # success/error text/out path), taskdata\DRM MPD (queue: id, title, url), Output\DRM MPD and NAS DRM MPD file lists.
 param([switch]$Force)
@@ -9,7 +11,8 @@ param([switch]$Force)
 $Dir    = 'C:\Users\Angus Hui\Scripts\ViuTV-Batch'
 $Reg    = Join-Path $Dir 'batch.json'
 $Local  = Join-Path $Dir 'ViuTV-batch-status.json'
-$Nas    = 'U:\TMP\ViuTV-batch-status.json'
+$NasUnc = '\\HuiNAS\Backup\TMP\ViuTV-batch-status.json'   # 29 Dec 2026: primary mirror, by UNC (U: can drop off)
+$Nas    = 'U:\TMP\ViuTV-batch-status.json'                  # fallback only, if the UNC write fails
 $LogF   = 'C:\Users\Angus Hui\Documents\StreamFab\StreamFab\Log\StreamFab.log'
 $QueueF = Join-Path $env:APPDATA 'StreamFab\StreamFab\taskdata\DRM MPD'
 $OutDirs = @('C:\Users\Angus Hui\Documents\StreamFab\StreamFab\Output\DRM MPD', 'Y:\HKTV\DRM MPD')
@@ -169,7 +172,26 @@ $S = [ordered]@{
   runner = $runner
 }
 Write-Json $S $Local
-$nasOk = $false
-try { if (Test-Path -LiteralPath 'U:\TMP') { Write-Json $S $Nas; $nasOk = $true } } catch {}
-Add-Content -LiteralPath (Join-Path $Dir 'status.log') -Encoding UTF8 -Value ("{0}  {1} state={2} done={3} failed={4} remaining={5} sf={6} nas={7}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $B.batch, $batchState, $done, $failed, $remaining, $sfRunning, $nasOk)
+# 29 Dec 2026: mirror by UNC first, U: only as fallback; loud failure (exit 3) if neither works.
+$nasOk = $false; $nasVia = ''; $nasErrs = @()
+try { Write-Json $S $NasUnc; $nasOk = $true; $nasVia = 'UNC' } catch { $nasErrs += "UNC $($NasUnc): $($_.Exception.Message)" }
+if (-not $nasOk) {
+  try {
+    if (-not (Test-Path -LiteralPath 'U:\TMP')) { throw 'U:\TMP is not available' }
+    Write-Json $S $Nas; $nasOk = $true; $nasVia = 'U:'
+  } catch { $nasErrs += "fallback $($Nas): $($_.Exception.Message)" }
+}
+$stamp = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+$line = "{0}  {1} state={2} done={3} failed={4} remaining={5} sf={6} nas={7}" -f $stamp, $B.batch, $batchState, $done, $failed, $remaining, $sfRunning, $nasOk
+if ($nasOk) { $line += " via=$nasVia" }
+if ($nasErrs.Count) { $line += " (" + ($nasErrs -join '; ') + ")" }
+Add-Content -LiteralPath (Join-Path $Dir 'status.log') -Encoding UTF8 -Value $line
 Get-Content -LiteralPath $Local -Raw -Encoding UTF8
+if (-not $nasOk) {
+  $msg = "ERROR: ViuTV status could not write the NAS mirror ($($nasErrs -join '; ')); the Mac mini watcher will not see batch '$($B.batch)' state $batchState"
+  Add-Content -LiteralPath (Join-Path $Dir 'status.log') -Encoding UTF8 -Value "$stamp  $msg"
+  [Console]::Error.WriteLine($msg)
+  exit 3
+}
+if ($nasVia -ne 'UNC') { [Console]::Error.WriteLine("WARNING: NAS mirror written through fallback U: ($($nasErrs -join '; '))") }
+exit 0

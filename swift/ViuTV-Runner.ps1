@@ -7,6 +7,7 @@
 #   Start:  pwsh -File ViuTV-Runner.ps1 -Start -Name "<batch>" -Initiator "IT Lead" -ListFile <file> [-Dest <folder>]
 #           list file: one episode per line:  <label> | <url> | <match regex> | <episode number to pick on the page, optional>
 #   Tick:   ViuTV-Runner.ps1 -Tick     Status: -Status     Stop: -Stop
+#           29 Dec 2026: -Start also registers the batch for the Mac mini watcher (ViuTV-Batch-Register.ps1), unless a matching active registration exists.
 param([switch]$Start, [switch]$Tick, [switch]$Status, [switch]$Stop, [switch]$SignIn, [switch]$ClearFailed, [switch]$DryRun, [string]$Name = '', [string]$Initiator = 'IT Lead', [string]$ListFile = '', [string]$Dest = '')
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
 $ErrorActionPreference = 'Continue'
@@ -24,6 +25,83 @@ function Load-State { if (Test-Path -LiteralPath $StateF) { Get-Content -Literal
 function Save-State($s) { $tmp = "$StateF.tmp"; [IO.File]::WriteAllText($tmp, ($s | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding($false))); Move-Item -LiteralPath $tmp -Destination $StateF -Force }
 function Read-Shared([string]$p) { $fs = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite, Delete'); try { (New-Object IO.StreamReader($fs, [Text.Encoding]::UTF8)).ReadToEnd() } finally { $fs.Close() } }
 
+# ---- 29 Dec 2026 autoreg (Angus 8:41 AM PT "Yes, fix both"): -Start registers the batch for the Mac mini ViuTV watcher itself ----
+# Before this, registration was a separate ViuTV-Batch-Register.ps1 step; when it was skipped (daily pickup, 29 Dec ep 11) the
+# "ViuTV status" task exited silently and the watcher never saw the batch. Now -Start registers through ViuTV-Batch-Register.ps1
+# with the batch name, initiator, dest, start time and item labels/regexes it already has, unless a matching active registration
+# (same batch name, registered no earlier than 10 min before this start) already exists. A failure is a WARNING only; the download goes on.
+# The registration is NOT cleared at end of batch (runnerState FINISHED) or by -Stop, so the watcher can still read DONE;
+# wrap-up clears it with ViuTV-Batch-Register.ps1 -Clear as before.
+function Register-WatcherBatch($st) {
+  $regScript = 'C:\Users\Angus Hui\Scripts\ViuTV-Batch-Register.ps1'
+  $regFile = 'C:\Users\Angus Hui\Scripts\ViuTV-Batch\batch.json'
+  try {
+    $bName = [string]$st.name
+    if (-not $bName) { throw 'batch has no -Name' }
+    $stStart = [datetimeoffset]::Parse([string]$st.startedAt).LocalDateTime
+    if (Test-Path -LiteralPath $regFile) {
+      $ex = Get-Content -LiteralPath $regFile -Raw -Encoding UTF8 | ConvertFrom-Json
+      if ($ex.active -and ([string]$ex.batch -eq $bName)) {
+        $regAt = $null
+        try { $regAt = [datetimeoffset]::Parse([string]$ex.registeredAt).LocalDateTime } catch {}
+        if ($regAt -and $regAt -ge $stStart.AddMinutes(-10)) {
+          Enable-ScheduledTask -TaskName 'ViuTV status' -ErrorAction SilentlyContinue | Out-Null
+          L "watcher registration: matching active registration already exists ('$bName', batchId $($ex.batchId), registered $($ex.registeredAt)); kept"
+          return
+        }
+        L "watcher registration: active registration '$bName' (batchId $($ex.batchId)) is from an earlier run; registering again"
+      }
+    }
+    $specs = @()
+    foreach ($it in @($st.items)) {
+      $lab = ([string]$it.label).Trim(); $rx = ([string]$it.match).Trim()
+      if (-not $lab) { continue }
+      if ($rx) { $specs += "$lab=$rx" } else { $specs += $lab }
+    }
+    if (-not $specs.Count) { throw 'no items to register' }
+    $bInit = if ([string]$st.initiator) { [string]$st.initiator } else { 'IT Lead' }
+    $startedTxt = $stStart.ToString('yyyy-MM-dd HH:mm:ss')
+    $bDest = [string]$st.dest
+    if (@($specs | Where-Object { $_.Contains(',') }).Count -gt 0) {
+      # ViuTV-Batch-Register.ps1 splits -Items on commas, so a regex containing a comma is written in the same batch.json format directly
+      $list = @()
+      foreach ($it in @($st.items)) {
+        $lab = ([string]$it.label).Trim(); $m = ([string]$it.match).Trim()
+        if (-not $lab) { continue }
+        if (-not $m) {
+          if ($lab -match '^https?://') { $m = [regex]::Escape($lab) }
+          elseif ($lab -match '(\d+)\s*$') { $n = [int]$Matches[1]; $m = "(第0*${n}集|EP\.?0*$n([^0-9]|$)|e0*$n([^0-9]|$))" }
+          else { $m = [regex]::Escape($lab) }
+        }
+        $list += [ordered]@{ label = $lab; match = $m }
+      }
+      $b = [ordered]@{ batchId = (Get-Date -Format 'yyyyMMdd-HHmmss'); batch = $bName; initiator = $bInit; startedAt = ([datetimeoffset]$stStart).ToString('yyyy-MM-ddTHH:mm:sszzz'); registeredAt = ([datetimeoffset](Get-Date)).ToString('yyyy-MM-ddTHH:mm:sszzz'); dest = $bDest; active = $true; items = $list }
+      [IO.File]::WriteAllText($regFile, ($b | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding($false)))
+      Enable-ScheduledTask -TaskName 'ViuTV status' -ErrorAction SilentlyContinue | Out-Null
+      $out = & pwsh -NoProfile -File 'C:\Users\Angus Hui\Scripts\ViuTV-Status.ps1' -Force 2>&1
+      $rc = $LASTEXITCODE
+      $how = 'direct batch.json (item regex contains a comma)'
+    } else {
+      $joined = $specs -join ','
+      $out = & pwsh -NoProfile -File $regScript -Name $bName -Initiator $bInit -Items $joined -Dest $bDest -StartedAt $startedTxt 2>&1
+      $rc = $LASTEXITCODE
+      $how = 'ViuTV-Batch-Register.ps1'
+    }
+    $txt = (@($out) | ForEach-Object { "$_" }) -join ' | '
+    $after = $null
+    if (Test-Path -LiteralPath $regFile) { $after = Get-Content -LiteralPath $regFile -Raw -Encoding UTF8 | ConvertFrom-Json }
+    if (-not $after -or -not $after.active -or ([string]$after.batch -ne $bName)) { throw "registration not active afterwards (exit $rc): $txt" }
+    L "watcher registration: registered '$bName' batchId $($after.batchId) items $(@($after.items).Count) via ${how}: $txt"
+    if ($rc -ne 0) {
+      $msg = "WARNING: watcher status write after registration returned exit $rc (NAS mirror?): $txt"
+      L $msg; Write-Output $msg
+    }
+  } catch {
+    $msg = "WARNING: watcher registration failed for '$([string]$st.name)': $($_.Exception.Message); download continues, but the Mac mini watcher may not see this batch"
+    L $msg; Write-Output $msg
+  }
+}
+
 if ($Status) { $s = Load-State; if ($s) { $s | ConvertTo-Json -Depth 6 } else { 'no runner state' }; Get-Content -LiteralPath $Log -Tail 15 -Encoding UTF8 -ErrorAction SilentlyContinue; exit 0 }
 if ($Stop) { $s = Load-State; if ($s) { $s.runnerState = 'STOPPED'; $s.heartbeat = Iso (Get-Date); Save-State $s }; Disable-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue | Out-Null; L 'runner stopped'; 'stopped'; exit 0 }
 if ($Start) {
@@ -37,6 +115,7 @@ if ($Start) {
   $s = [pscustomobject]@{ name = $Name; initiator = $Initiator; dest = $Dest; runnerState = 'RUNNING'; startedAt = Iso (Get-Date); heartbeat = Iso (Get-Date); current = $null; items = $items }
   Save-State $s
   L "START batch '$Name' initiator $Initiator items $($items.Count): $(($items | ForEach-Object { $_.label }) -join ', ')"
+  Register-WatcherBatch $s   # 29 Dec 2026 autoreg: register for the watcher before the first tick
   Enable-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue | Out-Null
   Start-ScheduledTask -TaskName $Task
   "runner started: $($items.Count) items"

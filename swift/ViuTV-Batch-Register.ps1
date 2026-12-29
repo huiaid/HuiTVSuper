@@ -30,8 +30,10 @@ if ($Clear) {
     [IO.File]::WriteAllText($Reg, ($b | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding($false)))
   }
   try { Disable-ScheduledTask -TaskName $Task -ErrorAction Stop | Out-Null; "task '$Task' disabled" } catch { "task '$Task' not disabled: $($_.Exception.Message)" }
-  & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'ViuTV-Status.ps1') -Force | Out-Null   # writes active=false status once
+  $stOut = & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'ViuTV-Status.ps1') -Force 2>&1   # writes active=false status once
+  $stRc = $LASTEXITCODE
   "batch cleared"
+  if ($stRc -ne 0) { "ERROR: status write after clear returned exit ${stRc}: " + (@($stOut) | ForEach-Object { "$_" }) -join ' | '; exit 3 }   # 29 Dec 2026: NAS mirror failure is no longer silent
   exit 0
 }
 
@@ -62,5 +64,8 @@ $b = [ordered]@{
 }
 [IO.File]::WriteAllText($Reg, ($b | ConvertTo-Json -Depth 6), (New-Object Text.UTF8Encoding($false)))
 try { Enable-ScheduledTask -TaskName $Task -ErrorAction Stop | Out-Null; "task '$Task' enabled" } catch { "task '$Task' not enabled: $($_.Exception.Message)" }
-& pwsh -NoProfile -File (Join-Path $PSScriptRoot 'ViuTV-Status.ps1') -Force
+$stOut = & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'ViuTV-Status.ps1') -Force 2>&1
+$stRc = $LASTEXITCODE
+$stOut | ForEach-Object { "$_" }
 "registered: $Name ($($list.Count) items), initiator $Initiator"
+if ($stRc -ne 0) { "ERROR: status write after register returned exit $stRc" ; exit 3 }   # 29 Dec 2026: NAS mirror failure is no longer silent
