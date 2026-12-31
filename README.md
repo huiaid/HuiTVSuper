@@ -263,3 +263,16 @@ Left out on purpose: logs, status/state files, screenshots, media, `.bak` backup
 - `skills/mytvsuper-streamfab-batch/SKILL.md`: myTV SUPER download recipe on the Angus-SWIFT laptop with HKTV-Batch.ps1 (NAS check, one-job start, Gemma watcher alerts, stop that also ends the running tick, subtitle-tick fix, updater Skip-only, `NN - <StreamFab title>.mp4` naming, wrap-up). Added 26 Dec 2026.
 - `skills/viutv-streamfab-batch/SKILL.md`: ViuTV download recipe with ViuTV-Runner.ps1.
 - `skills/streamfab-batch-handover.md`: copy of the full shared runbook and troubleshooting (source: bot computer /home/box/agent-data/household/streamfab-batch-handover.md).
+## Model selection (31 Dec 2026)
+
+On the Mac mini, `/Users/process/Projects/local-ai/model-settings.json` controls the local AI tasks migrated from Gemma to Qwen:
+
+```json
+{
+  "model_override": "",
+  "text_model": "qwen3:14b",
+  "vision_model": "qwen3-vl:8b"
+}
+```
+
+Text-only tasks use `qwen3:14b`; tasks that read images use `qwen3-vl:8b`. To switch all migrated tasks back to Gemma, set `"model_override": "gemma4:e4b"` in that file and leave Gemma installed. Set it back to `""` to use Qwen. For a single run, `LOCAL_AI_MODEL=gemma4:e4b` overrides all migrated tasks; `LOCAL_AI_TEXT_MODEL` and `LOCAL_AI_VISION_MODEL` override the corresponding type. The periodic jobs pick up the change on their next run. The shared file takes precedence over the generic job watcher's `config.json` model setting.

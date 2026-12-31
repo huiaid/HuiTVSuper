@@ -1,0 +1,5 @@
+{
+  "model_override": "",
+  "text_model": "qwen3:14b",
+  "vision_model": "qwen3-vl:8b"
+}

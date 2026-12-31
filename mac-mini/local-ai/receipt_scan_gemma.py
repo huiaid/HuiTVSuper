@@ -27,7 +27,27 @@ from zoneinfo import ZoneInfo
 
 PT = ZoneInfo("America/Los_Angeles")
 OLLAMA = "http://127.0.0.1:11434/api/chat"
-MODEL = "gemma4:e4b"
+def _selected_local_model(kind, default):
+    """Shared model selection. Set model_override to gemma4:e4b to restore Gemma everywhere."""
+    import json as _json, os as _os, sys as _sys
+    _env = _os.environ.get("LOCAL_AI_MODEL") or _os.environ.get("LOCAL_AI_" + kind.upper() + "_MODEL")
+    if _env:
+        return _env
+    _path = _os.path.expanduser("~/Projects/local-ai/model-settings.json")
+    try:
+        with open(_path, encoding="utf-8") as _f:
+            _cfg = _json.load(_f)
+        if not isinstance(_cfg, dict):
+            raise ValueError("model settings must be an object")
+    except FileNotFoundError:
+        _cfg = {}
+    except (OSError, ValueError) as _ex:
+        print("Could not read %s: %s" % (_path, _ex), file=_sys.stderr)
+        _cfg = {}
+    return _cfg.get("model_override") or _cfg.get(kind + "_model") or default
+
+
+MODEL = _selected_local_model("text", "qwen3:14b")
 FALLBACK_MODEL = "qwen3:14b"
 BATCH = 12
 TIMEOUT_S = 180
